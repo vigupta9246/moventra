@@ -34,6 +34,7 @@ import {
   checkBomAvailability
 } from '../js/erp.js';
 import { generateQrMatrix } from '../js/qr.js';
+import { parseScanPayload, matchScanTarget } from '../js/scanner.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -162,10 +163,22 @@ async function runTests() {
   const bomShort = checkBomAvailability({ components: [{ itemId: 'i1', qtyPerUnit: 2 }] }, 10, st, 'l1');
   check('BOM availability check passes when stocked & flags shortage', bomOk.canBuild && !bomShort.canBuild && bomShort.requirements[0].shortage > 0);
 
-  console.log('6) Static Security & Zero-API Audit...');
+  console.log('6) Testing Barcode / QR Scanner Parser & Matcher...');
+  const pPass = parseScanPayload('MV:MV-RGP-2026-0008|SKU-HJ-108|4|RGP_OUT');
+  check('Parses Moventra Gate Pass QR payload', pPass.kind === 'GATE_PASS' && pPass.passNo === 'MV-RGP-2026-0008' && pPass.qty === 4);
+  const pSku = parseScanPayload('SKU:SKU-1|i1');
+  check('Parses Moventra SKU QR payload', pSku.kind === 'SKU_LABEL' && pSku.sku === 'SKU-1' && pSku.itemId === 'i1');
+  const pBar = parseScanPayload('8901234567890');
+  check('Parses plain EAN-13 supplier barcode', pBar.kind === 'BARCODE_OR_SKU' && pBar.code === '8901234567890');
+  const mItem = matchScanTarget(pBar, [{ id: 'x1', sku: 'SKU-X', barcode: '8901234567890', name: 'Widget' }], []);
+  check('Matches supplier barcode field directly to item', mItem.matchType === 'ITEM' && mItem.target.id === 'x1');
+  const mMiss = matchScanTarget(parseScanPayload('UNKNOWN-999'), items, moves);
+  check('Flags unknown barcode cleanly', mMiss.matchType === 'UNKNOWN');
+
+  console.log('7) Static Security & Zero-API Audit...');
   const files = [
     'index.html', 'styles.css', 'sw.js',
-    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/erp.js', 'js/erp_views.js', 'js/icons.js', 'js/ledger.js', 'js/qr.js', 'js/seed.js', 'js/ui.js'
+    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/erp.js', 'js/erp_views.js', 'js/icons.js', 'js/ledger.js', 'js/qr.js', 'js/scanner.js', 'js/seed.js', 'js/ui.js'
   ];
   for (const f of files) {
     const src = fs.readFileSync(path.join(ROOT, f), 'utf8');

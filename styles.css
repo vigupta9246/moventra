@@ -995,7 +995,7 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 22px;
+  top: 72px;
   right: 22px;
   max-width: 370px;
   padding: 12px 17px;
@@ -1006,7 +1006,7 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
   background: #0b1120;
   box-shadow: var(--shadow-lg);
   opacity: 0;
-  transform: translateY(16px) scale(0.96);
+  transform: translateY(-12px) scale(0.96);
   pointer-events: none;
   transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 200;
@@ -1092,6 +1092,91 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
 .line-row { display: grid; grid-template-columns: 2fr 0.7fr 0.9fr auto; gap: 8px; align-items: center; }
 .line-row-3 { grid-template-columns: 2fr 0.8fr auto; }
 
+/* Live Camera Barcode & QR Scanner */
+@keyframes scanLaser {
+  0%, 100% { top: 18%; opacity: 0.95; }
+  50% { top: 80%; opacity: 0.65; }
+}
+.scanner-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 360px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #060b14;
+  border: 1.5px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.scanner-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.scanner-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  color: #cbd5e1;
+  background: radial-gradient(circle at center, #112238 0%, #060b14 78%);
+}
+.scanner-placeholder.hidden { display: none; }
+.scanner-reticle {
+  position: absolute;
+  width: 62%;
+  max-width: 280px;
+  height: 58%;
+  max-height: 200px;
+  border: 2px solid rgba(45, 212, 191, 0.78);
+  border-radius: 16px;
+  box-shadow: 0 0 0 9999px rgba(6, 11, 20, 0.36);
+  pointer-events: none;
+  display: none;
+}
+.scanner-reticle.active { display: block; }
+.scanner-laser {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 2.5px;
+  border-radius: 999px;
+  background: #2dd4bf;
+  box-shadow: 0 0 12px #2dd4bf, 0 0 22px rgba(45, 212, 191, 0.8);
+  animation: scanLaser 2s ease-in-out infinite;
+}
+.scanner-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.scanner-mode-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.scan-batch-list { display: flex; flex-direction: column; gap: 8px; }
+.scan-batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.scan-batch-qty { width: 78px; }
+.scanner-file-input { display: none; }
+
 @media print {
   body { background: #fff !important; color: #000 !important; }
   #app, #modalRoot, #toastBox { display: none !important; }
@@ -1147,5 +1232,5 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
     cursor: pointer;
   }
   .mbn-btn.active { color: var(--primary); }
-  .toast { bottom: 78px; right: 12px; left: 12px; max-width: none; }
+  .toast { top: auto; bottom: 78px; right: 12px; left: 12px; max-width: none; }
 }

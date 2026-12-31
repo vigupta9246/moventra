@@ -32,6 +32,14 @@ import {
   buildMovementsCsv
 } from './ledger.js';
 import { renderQrSvgElement } from './qr.js';
+import {
+  parseScanPayload,
+  matchScanTarget,
+  detectScannerCapabilities,
+  playScanBeep,
+  decodeFromImageFile,
+  createLiveScannerController
+} from './scanner.js';
 import { createDemoDataset } from './seed.js';
 import { computeFinancialState } from './erp.js';
 import {
@@ -91,9 +99,23 @@ const APP_STATE = {
   itemCategory: 'ALL',
   rgpFilter: 'ALL',
   qrQuery: '',
+  scanMode: 'single', // 'single' | 'batch'
+  scanBatchType: 'INWARD',
+  scanBatchLocId: '',
+  scanBatchCart: [],
+  scanLastFormat: '',
+  scanError: '',
   sidebarOpen: false,
   dryRunTamperReport: null
 };
+
+const liveScanner = createLiveScannerController();
+let activeVideoEl = null;
+
+function stopScannerSafely() {
+  liveScanner.stop(activeVideoEl);
+  activeVideoEl = null;
+}
 
 const NAV_GROUPS = [
   {
@@ -523,6 +545,7 @@ function openItemFormModal(existing = null) {
   const fName = el('input', { class: 'input', required: true, maxlength: 120, placeholder: 'Product / Tool / Material name', value: existing ? existing.name : '' });
   const fCat = el('input', { class: 'input', maxlength: 60, placeholder: 'Tools, Packaging, Raw Material...', value: existing ? existing.category : 'General' });
   const fUom = el('input', { class: 'input', required: true, maxlength: 20, placeholder: 'Pcs, Kg, Sets, Rolls', value: existing ? existing.uom : 'Pcs' });
+  const fBarcode = el('input', { class: 'input mono', maxlength: 64, placeholder: 'EAN-13 / UPC / Supplier barcode (optional)', value: existing ? (existing.barcode || '') : '' });
   const fTrack = el('select', { class: 'select' }, [
     el('option', { value: 'BULK', selected: !existing || existing.trackingMode === 'BULK', text: 'BULK (Quantity)' }),
     el('option', { value: 'BATCH', selected: existing && existing.trackingMode === 'BATCH', text: 'BATCH / LOT' }),
@@ -537,11 +560,12 @@ function openItemFormModal(existing = null) {
     onSubmit: async (e) => {
       e.preventDefault();
       const rec = {
-        id: existing ? existing.id : `itm_${Date.now()}_${randomHex(3)}`,
+        id: (existing && existing.id) ? existing.id : `itm_${Date.now()}_${randomHex(3)}`,
         sku: fSku.value.trim(),
         name: fName.value.trim(),
         category: fCat.value.trim() || 'General',
         uom: fUom.value.trim() || 'Pcs',
+        barcode: fBarcode.value.trim(),
         trackingMode: fTrack.value,
         unitCost: Math.max(0, Number(fCost.value) || 0),
         reorderPoint: Math.max(0, Number(fReorder.value) || 0),
@@ -561,6 +585,7 @@ function openItemFormModal(existing = null) {
     el('div', { class: 'field span-2' }, [el('label', { text: 'Item / Asset Name *' }), fName]),
     el('div', { class: 'field' }, [el('label', { text: 'Category' }), fCat]),
     el('div', { class: 'field' }, [el('label', { text: 'Unit (UOM) *' }), fUom]),
+    el('div', { class: 'field span-2' }, [el('label', { text: 'Barcode (EAN-13 / UPC / Code 128 — optional)' }), fBarcode]),
     el('div', { class: 'field' }, [el('label', { text: 'Unit Cost' }), fCost]),
     el('div', { class: 'field' }, [el('label', { text: 'Low Stock Reorder Point' }), fReorder]),
     el('div', { class: 'field span-2' }, [el('label', { text: 'Notes / Bin Ref' }), fNotes]),
@@ -1440,45 +1465,321 @@ function viewLocations() {
   ]);
 }
 
+function handleScannedCode(rawText, formatLabel = 'manual') {
+  const clean = String(rawText || '').trim();
+  if (!clean) return;
+  APP_STATE.qrQuery = clean;
+  APP_STATE.scanLastFormat = formatLabel;
+  APP_STATE.scanError = '';
+
+  const parsed = parseScanPayload(clean);
+  const matched = matchScanTarget(parsed, APP_STATE.items, APP_STATE.movements);
+
+  if (APP_STATE.scanMode === 'batch' && matched.matchType === 'ITEM') {
+    const it = matched.target;
+    const existing = APP_STATE.scanBatchCart.find((c) => c.itemId === it.id);
+    if (existing) {
+      existing.qty += 1;
+    } else {
+      APP_STATE.scanBatchCart.push({ itemId: it.id, qty: 1 });
+    }
+    showToast(`Added +1 ${it.name} to Batch Cart`, 'success');
+    renderBatchCartOnly();
+    return;
+  }
+
+  if (matched.matchType === 'MOVEMENT') {
+    showToast(`Gate Pass matched: ${matched.target.passNo}`, 'success');
+  } else if (matched.matchType === 'ITEM') {
+    showToast(`Item matched: ${matched.target.name}`, 'success');
+  } else {
+    playScanBeep(false);
+    showToast(`Unknown code: ${clean}`, 'warning');
+  }
+  stopScannerSafely();
+  render();
+}
+
+let batchCartMount = null;
+let batchTabBtnRef = null;
+function renderBatchCartOnly() {
+  if (!batchCartMount) return;
+  clear(batchCartMount);
+  const { itemMap } = getMaps();
+  if (batchTabBtnRef) {
+    const totalBatch = APP_STATE.scanBatchCart.reduce((s, r) => s + Number(r.qty || 0), 0);
+    batchTabBtnRef.textContent = `Batch Scan (${totalBatch})`;
+  }
+  if (APP_STATE.scanBatchCart.length === 0) {
+    batchCartMount.appendChild(el('div', { class: 'muted text-xs', text: 'Batch cart is empty — scan barcodes or QR labels to queue items rapidly.' }));
+    return;
+  }
+  const list = el('div', { class: 'scan-batch-list' }, APP_STATE.scanBatchCart.map((row, idx) => {
+    const it = itemMap.get(row.itemId);
+    const qtyIn = el('input', {
+      class: 'input mono scan-batch-qty', type: 'number', min: 1, step: 'any', value: row.qty,
+      onInput: (e) => { row.qty = Math.max(1, Number(e.target.value) || 1); }
+    });
+    return el('div', { class: 'scan-batch-row' }, [
+      el('div', {}, [
+        el('div', { class: 'fw-bold', text: it ? it.name : row.itemId }),
+        el('div', { class: 'mono text-xs muted', text: it ? it.sku : '' })
+      ]),
+      el('div', { class: 'row' }, [
+        qtyIn,
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-danger', 'aria-label': 'Remove item',
+          onClick: () => { APP_STATE.scanBatchCart.splice(idx, 1); renderBatchCartOnly(); }
+        }, [icon('trash', 13)])
+      ])
+    ]);
+  }));
+
+  const fType = el('select', {
+    class: 'select toolbar-select',
+    onChange: (e) => { APP_STATE.scanBatchType = e.target.value; }
+  }, ['INWARD', 'OUTWARD', 'RGP_OUT'].map((mt) => el('option', { value: mt, selected: APP_STATE.scanBatchType === mt, text: mt })));
+
+  const locIdVal = APP_STATE.scanBatchLocId || (APP_STATE.locations[0] ? APP_STATE.locations[0].id : '');
+  const fLoc = el('select', {
+    class: 'select toolbar-select',
+    onChange: (e) => { APP_STATE.scanBatchLocId = e.target.value; }
+  }, APP_STATE.locations.map((l) => el('option', { value: l.id, selected: l.id === locIdVal, text: l.name })));
+
+  const postBtn = el('button', {
+    type: 'button', class: 'btn btn-primary btn-sm',
+    onClick: async () => {
+      const targetLoc = fLoc.value || locIdVal;
+      if (!targetLoc) {
+        showToast('Add a location first before posting batch.', 'warning');
+        return;
+      }
+      const mType = fType.value;
+      if (!canPerform(APP_STATE.settings.activeRole, 'movement', mType)) {
+        showToast(`Role "${APP_STATE.settings.activeRole}" cannot post ${mType}.`, 'warning');
+        return;
+      }
+      try {
+        let workingMoves = [...APP_STATE.movements];
+        let tempComp = APP_STATE.computed;
+        for (const row of APP_STATE.scanBatchCart) {
+          const entry = await buildChainedMovement({
+            type: mType,
+            itemId: row.itemId,
+            qty: Number(row.qty) || 1,
+            fromLocId: mType === 'INWARD' ? '' : targetLoc,
+            toLocId: mType === 'INWARD' ? targetLoc : '',
+            challanRef: 'BATCH-SCAN',
+            notes: 'Recorded via Moventra Offline Batch Scanner'
+          }, workingMoves, tempComp, APP_STATE.settings.activeRole, APP_STATE.settings.actorName);
+          await putRecord('movements', entry);
+          workingMoves.push(entry);
+          tempComp = computeInventoryState(APP_STATE.items, APP_STATE.locations, workingMoves);
+        }
+        const count = APP_STATE.scanBatchCart.length;
+        await appendAudit('BATCH_SCAN_POSTED', `${count} item(s) posted as ${mType}`, APP_STATE.settings.actorName, APP_STATE.settings.activeRole);
+        APP_STATE.scanBatchCart = [];
+        stopScannerSafely();
+        await refreshData();
+        showToast(`Posted ${count} scanned item(s) as ${mType}!`, 'success');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  }, [icon('check', 14), 'Post Batch to Ledger']);
+
+  batchCartMount.appendChild(list);
+  batchCartMount.appendChild(el('div', { class: 'row between mt-2' }, [
+    el('div', { class: 'row' }, [fType, fLoc]),
+    el('div', { class: 'row' }, [
+      el('button', { type: 'button', class: 'btn btn-sm', text: 'Clear', onClick: () => { APP_STATE.scanBatchCart = []; renderBatchCartOnly(); } }),
+      postBtn
+    ])
+  ]));
+}
+
 function viewQrCenter() {
-  const q = APP_STATE.qrQuery.trim().toLowerCase();
-  const lookupInput = el('input', {
-    class: 'input mono',
-    placeholder: 'Scan or paste QR code (e.g. MV-RGP-2026-0008 or SKU-HJ-108)...',
-    value: APP_STATE.qrQuery,
-    onInput: (e) => {
-      APP_STATE.qrQuery = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      const nx = document.getElementById('qrLookupInput');
-      if (nx) { nx.focus(); nx.setSelectionRange(pos, pos); }
+  const caps = detectScannerCapabilities();
+  const parsed = parseScanPayload(APP_STATE.qrQuery);
+  const matched = matchScanTarget(parsed, APP_STATE.items, APP_STATE.movements);
+
+  const videoEl = el('video', { class: 'scanner-video', playsinline: true, muted: true });
+  const placeholderEl = el('div', { class: 'scanner-placeholder' }, [
+    el('div', { class: 'icon-tile tile-primary' }, [icon('camera', 22)]),
+    el('div', { class: 'fw-bold text-sm', text: 'Live Camera Barcode & QR Scanner' }),
+    el('div', { class: 'text-xs', text: caps.hasBarcodeDetector ? 'On-device BarcodeDetector ready (QR, EAN-13, UPC, Code 128). Zero cloud upload.' : 'Tap Photo Scan or use USB/Bluetooth scanner below (Android Chrome/Edge support live camera decode).' })
+  ]);
+  const reticleEl = el('div', { class: 'scanner-reticle' }, [el('div', { class: 'scanner-laser' })]);
+  const startStopBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, [icon('camera', 14), 'Start Live Camera']);
+  const flipBtn = el('button', { type: 'button', class: 'btn btn-sm', disabled: true }, [icon('flip', 14), 'Flip']);
+  const torchBtn = el('button', { type: 'button', class: 'btn btn-sm', disabled: true }, [icon('zap', 14), 'Torch']);
+  const statusBadge = el('span', { class: `badge ${caps.hasBarcodeDetector ? 'badge-success' : 'badge-warning'}`, text: caps.hasBarcodeDetector ? 'On-Device Ready' : 'Photo / Gun Mode' });
+
+  const updateScannerUi = (running) => {
+    clear(startStopBtn);
+    startStopBtn.appendChild(icon(running ? 'close' : 'camera', 14));
+    startStopBtn.appendChild(document.createTextNode(running ? 'Stop Camera' : 'Start Live Camera'));
+    placeholderEl.classList.toggle('hidden', running);
+    reticleEl.classList.toggle('active', running);
+    flipBtn.disabled = !running;
+    torchBtn.disabled = !running || !liveScanner.canToggleTorch();
+  };
+
+  const launchOpts = {
+    soundEnabled: true,
+    cooldownMs: 2200,
+    onDetect: (raw, fmt) => handleScannedCode(raw, fmt),
+    onError: (err) => {
+      APP_STATE.scanError = err.message || String(err);
+    }
+  };
+
+  startStopBtn.addEventListener('click', async () => {
+    if (liveScanner.isActive()) {
+      stopScannerSafely();
+      updateScannerUi(false);
+      return;
+    }
+    try {
+      activeVideoEl = videoEl;
+      await liveScanner.start(videoEl, launchOpts);
+      updateScannerUi(true);
+      showToast('Camera live — point at any QR or Barcode!', 'success');
+    } catch (err) {
+      stopScannerSafely();
+      updateScannerUi(false);
+      showToast(err.message || 'Could not start camera.', 'error');
     }
   });
-  lookupInput.id = 'qrLookupInput';
 
-  const matchedMove = q ? APP_STATE.movements.find((mv) =>
-    mv.passNo.toLowerCase() === q || q.includes(mv.passNo.toLowerCase()) || mv.id.toLowerCase() === q
-  ) : null;
-  const matchedItem = q ? APP_STATE.items.find((it) =>
-    it.sku.toLowerCase() === q || q.includes(it.sku.toLowerCase()) || it.name.toLowerCase().includes(q)
-  ) : null;
+  flipBtn.addEventListener('click', async () => {
+    try {
+      await liveScanner.flipCamera(videoEl, launchOpts);
+      updateScannerUi(true);
+    } catch (err) {
+      showToast(err.message || 'Unable to switch camera.', 'error');
+    }
+  });
+
+  torchBtn.addEventListener('click', async () => {
+    const on = await liveScanner.toggleTorch();
+    showToast(on ? 'Flashlight ON' : 'Flashlight OFF', 'info');
+  });
+
+  const photoInput = el('input', {
+    class: 'scanner-file-input',
+    type: 'file',
+    accept: 'image/*',
+    capture: 'environment',
+    onChange: async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const res = await decodeFromImageFile(file);
+        playScanBeep(true);
+        handleScannedCode(res.rawValue, `photo:${res.format}`);
+      } catch (err) {
+        playScanBeep(false);
+        showToast(err.message, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    }
+  });
+
+  const lookupInput = el('input', {
+    class: 'input mono flex-1',
+    placeholder: 'Scan with USB/Bluetooth gun or type SKU / Pass No...',
+    value: APP_STATE.qrQuery,
+    onKeydown: (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleScannedCode(lookupInput.value, 'manual');
+      }
+    },
+    onInput: (e) => { APP_STATE.qrQuery = e.target.value; }
+  });
+
+  batchCartMount = el('div', {});
+  renderBatchCartOnly();
+
+  batchTabBtnRef = el('button', {
+    type: 'button', class: `btn btn-sm ${APP_STATE.scanMode === 'batch' ? 'btn-primary' : ''}`,
+    text: `Batch Scan (${APP_STATE.scanBatchCart.reduce((s, r) => s + Number(r.qty || 0), 0)})`,
+    onClick: () => { APP_STATE.scanMode = 'batch'; stopScannerSafely(); render(); }
+  });
 
   return el('div', { class: 'grid gap-lg view-enter' }, [
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title' }, [icon('qr', 18, 'text-primary'), 'Offline QR / Barcode Scanner Lookup']),
-          el('p', { class: 'card-sub', text: 'USB/Bluetooth handheld scanners work directly here — zero cloud API needed!' })
+          el('h2', { class: 'card-title' }, [icon('scan', 18, 'text-primary'), 'Live Camera Barcode & QR Scanner']),
+          el('p', { class: 'card-sub', text: '100% on-device offline decoding — QR, EAN-13, UPC, Code 128, Code 39 & USB scanners' })
         ]),
-        el('button', { type: 'button', class: 'btn btn-primary', onClick: printAllSkuLabels }, [icon('printer', 15), 'Print All SKU Labels'])
+        el('div', { class: 'row' }, [
+          statusBadge,
+          el('div', { class: 'scanner-mode-tabs' }, [
+            el('button', {
+              type: 'button', class: `btn btn-sm ${APP_STATE.scanMode === 'single' ? 'btn-primary' : ''}`,
+              text: 'Single Lookup',
+              onClick: () => { APP_STATE.scanMode = 'single'; stopScannerSafely(); render(); }
+            }),
+            batchTabBtnRef
+          ])
+        ])
       ]),
-      lookupInput,
-      matchedMove ? el('div', { class: 'mt-2' }, [buildGatePassCard(matchedMove)]) : null,
-      (!matchedMove && matchedItem) ? el('div', { class: 'banner banner-ok mt-2' }, [
-        el('span', { text: `Matched Item: ${matchedItem.name} (${matchedItem.sku})` }),
-        el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openPassportModal(matchedItem.id) }, ['Open Custody Passport', icon('arrowRight', 13)])
+
+      // Camera Stage
+      el('div', { class: 'scanner-stage' }, [videoEl, placeholderEl, reticleEl]),
+
+      // Camera HUD controls
+      el('div', { class: 'scanner-hud' }, [
+        el('div', { class: 'row' }, [
+          startStopBtn,
+          flipBtn,
+          torchBtn,
+          photoInput,
+          el('button', { type: 'button', class: 'btn btn-sm', onClick: () => photoInput.click() }, [icon('upload', 14), 'Photo Scan'])
+        ]),
+        el('button', { type: 'button', class: 'btn btn-sm', onClick: printAllSkuLabels }, [icon('printer', 14), 'Print SKU Labels'])
+      ]),
+
+      // Hardware Wedge / Manual Lookup
+      el('div', { class: 'row mt-2' }, [
+        lookupInput,
+        el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => handleScannedCode(lookupInput.value, 'manual') }, [icon('search', 14), 'Lookup'])
+      ]),
+
+      // Batch Scan Cart (visible in batch mode)
+      APP_STATE.scanMode === 'batch' ? el('div', { class: 'card card-sub-panel mt-2' }, [
+        el('div', { class: 'card-header' }, [
+          el('h3', { class: 'card-title text-sm', text: 'Batch Scan Queue (Rapid Warehouse Entry)' }),
+          el('span', { class: 'badge badge-info', text: 'Auto +1 on repeat scan' })
+        ]),
+        batchCartMount
       ]) : null,
-      (q && !matchedMove && !matchedItem) ? el('div', { class: 'muted text-xs mt-1', text: 'No matching Pass No. or SKU found.' }) : null
+
+      // Single Match Results
+      (APP_STATE.scanMode === 'single' && matched.matchType === 'MOVEMENT') ? el('div', { class: 'mt-2' }, [buildGatePassCard(matched.target)]) : null,
+      (APP_STATE.scanMode === 'single' && matched.matchType === 'ITEM') ? el('div', { class: 'banner banner-ok mt-2' }, [
+        el('div', {}, [
+          el('strong', { text: `Matched: ${matched.target.name} (${matched.target.sku})` }),
+          el('div', { class: 'text-xs muted mono', text: `Format: ${APP_STATE.scanLastFormat || 'lookup'}${matched.target.barcode ? ` • Barcode: ${matched.target.barcode}` : ''}` })
+        ]),
+        el('div', { class: 'row' }, [
+          el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openPassportModal(matched.target.id) }, [icon('clock', 13), 'Passport']),
+          el('button', { type: 'button', class: 'btn btn-sm', onClick: () => { APP_STATE.moveType = 'INWARD'; goto('movement'); } }, [icon('inward', 13), 'Inward']),
+          el('button', { type: 'button', class: 'btn btn-sm', onClick: () => { APP_STATE.moveType = 'OUTWARD'; goto('movement'); } }, [icon('outward', 13), 'Outward'])
+        ])
+      ]) : null,
+      (APP_STATE.scanMode === 'single' && APP_STATE.qrQuery && matched.matchType === 'UNKNOWN') ? el('div', { class: 'banner banner-warn mt-2' }, [
+        el('span', { text: `No item or pass matched "${APP_STATE.qrQuery}". Register it as a new item barcode?` }),
+        el('button', {
+          type: 'button', class: 'btn btn-primary btn-sm',
+          onClick: () => openItemFormModal({ sku: APP_STATE.qrQuery.slice(0, 32), barcode: APP_STATE.qrQuery, name: '', category: 'General', uom: 'Pcs', trackingMode: 'BULK', unitCost: 0, reorderPoint: 5, notes: 'Added via live barcode scan' })
+        }, [icon('plus', 13), 'Create Item With Code'])
+      ]) : null
     ]),
 
     el('section', { class: 'card' }, [
@@ -1802,6 +2103,7 @@ async function loadDemo() {
 }
 
 function goto(tabId) {
+  stopScannerSafely();
   APP_STATE.tab = tabId;
   APP_STATE.sidebarOpen = false;
   render();
@@ -1924,6 +2226,10 @@ function render() {
         el('span', { class: 'kbd', text: 'Ctrl+K' })
       ]),
       el('button', {
+        type: 'button', class: 'btn btn-sm', 'aria-label': 'Open Live Scanner',
+        onClick: () => goto('qr')
+      }, [icon('scan', 15), 'Scan']),
+      el('button', {
         type: 'button', class: 'btn btn-sm', 'aria-label': 'Toggle theme',
         onClick: async () => {
           const next = APP_STATE.settings.theme === 'dark' ? 'light' : 'dark';
@@ -1975,8 +2281,12 @@ function render() {
   ]));
 }
 
+window.addEventListener('pagehide', stopScannerSafely);
+window.addEventListener('beforeunload', stopScannerSafely);
+
 async function boot() {
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') stopScannerSafely();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (!APP_STATE.locked) openCommandPalette();
