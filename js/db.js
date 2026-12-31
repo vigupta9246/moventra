@@ -1,11 +1,10 @@
 /**
- * Moventra IndexedDB Repository (100% Local, Offline-First, Zero Cloud Cost)
- * Stores: settings, locations, parties, items, movements, audit_logs
- * Note: Stock balances are always derived deterministically from the immutable movements ledger.
+ * Moventra ERP IndexedDB Repository v2 (100% Local, Offline-First, Zero Cloud Cost)
+ * Safely upgrades v1 databases without losing existing inventory or ledger data.
  */
 
 const DB_NAME = 'moventra_os_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = [
   'settings',
@@ -13,7 +12,14 @@ export const STORES = [
   'parties',
   'items',
   'movements',
-  'audit_logs'
+  'audit_logs',
+  // ERP v3 stores
+  'orders',
+  'invoices',
+  'payments',
+  'expenses',
+  'boms',
+  'work_orders'
 ];
 
 let dbPromise = null;
@@ -46,6 +52,12 @@ export function openDb() {
       if (!db.objectStoreNames.contains('audit_logs')) {
         db.createObjectStore('audit_logs', { keyPath: 'id' });
       }
+      // New ERP v3 stores (safe additive upgrade — zero data loss!)
+      for (const erpStore of ['orders', 'invoices', 'payments', 'expenses', 'boms', 'work_orders']) {
+        if (!db.objectStoreNames.contains(erpStore)) {
+          db.createObjectStore(erpStore, { keyPath: 'id' });
+        }
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Failed to open local IndexedDB.'));
@@ -71,8 +83,7 @@ function txDone(tx) {
 export async function getAll(storeName) {
   const db = await openDb();
   const tx = db.transaction(storeName, 'readonly');
-  const store = tx.objectStore(storeName);
-  return reqToPromise(store.getAll());
+  return reqToPromise(tx.objectStore(storeName).getAll());
 }
 
 export async function getById(storeName, key) {
@@ -114,14 +125,14 @@ export async function clearAllStores() {
 }
 
 export async function exportSnapshot() {
-  const [settings, locations, parties, items, movements, audit_logs] = await Promise.all(
-    STORES.map((s) => getAll(s))
-  );
+  const results = await Promise.all(STORES.map((s) => getAll(s)));
+  const data = {};
+  STORES.forEach((name, i) => { data[name] = results[i]; });
   return {
-    app: 'Moventra',
+    app: 'Moventra ERP',
     schemaVersion: DB_VERSION,
     exportedAt: new Date().toISOString(),
-    data: { settings, locations, parties, items, movements, audit_logs }
+    data
   };
 }
 
@@ -134,6 +145,7 @@ export async function replaceSnapshot(snapshot) {
   for (const name of STORES) {
     const store = tx.objectStore(name);
     store.clear();
+    // Gracefully handles older v1 backups missing new ERP stores
     const list = Array.isArray(snapshot.data[name]) ? snapshot.data[name] : [];
     for (const row of list) {
       store.put(row);
@@ -165,17 +177,33 @@ export async function appendAudit(action, detail, actor = 'System', role = 'owne
 }
 
 export async function loadFullState() {
-  const [settingsRows, locations, parties, items, movements, auditLogs] = await Promise.all([
-    getAll('settings'),
-    getAll('locations'),
-    getAll('parties'),
-    getAll('items'),
-    getAll('movements'),
-    getAll('audit_logs')
-  ]);
+  const [
+    settingsRows, locations, parties, items, movements, auditLogs,
+    orders, invoices, payments, expenses, boms, workOrders
+  ] = await Promise.all(STORES.map((s) => getAll(s)));
+
   const settings = {};
   for (const row of settingsRows) settings[row.key] = row.value;
   movements.sort((a, b) => a.seq - b.seq);
-  auditLogs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return { settings, locations, parties, items, movements, auditLogs };
+  auditLogs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  orders.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  invoices.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  payments.sort((a, b) => String(b.date || b.createdAt).localeCompare(String(a.date || a.createdAt)));
+  expenses.sort((a, b) => String(b.date || b.createdAt).localeCompare(String(a.date || a.createdAt)));
+  workOrders.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+
+  return {
+    settings,
+    locations,
+    parties,
+    items,
+    movements,
+    auditLogs,
+    orders,
+    invoices,
+    payments,
+    expenses,
+    boms,
+    workOrders
+  };
 }

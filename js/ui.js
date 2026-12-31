@@ -193,6 +193,41 @@ export function buildDistributionDonut(available, outRgp, quarantine, scrapped) 
 }
 
 /**
+ * Pure SVG 6-month Revenue vs Outflow Chart (zero inline styles, strict CSP safe).
+ */
+export function buildFinanceChart(trend, currency = 'INR') {
+  const safe = Array.isArray(trend) ? trend : [];
+  const maxV = Math.max(1000, ...safe.flatMap((d) => [d.revenue, d.outflow]));
+  const w = 460;
+  const h = 178;
+  const baseLine = 144;
+  const maxBar = 114;
+  const svg = svgEl('svg', { viewBox: `0 0 ${w} ${h}`, class: 'chart-svg' });
+
+  for (let g = 0; g <= 3; g++) {
+    const y = baseLine - Math.round((g / 3) * maxBar);
+    svg.appendChild(svgEl('line', { x1: 42, y1: y, x2: w - 8, y2: y, class: 'chart-grid-line' }));
+    const raw = Math.round((g / 3) * maxV);
+    const shortVal = raw >= 100000 ? `${(raw / 100000).toFixed(1)}L` : raw >= 1000 ? `${Math.round(raw / 1000)}k` : String(raw);
+    svg.appendChild(svgEl('text', { x: 36, y: y + 4, 'text-anchor': 'end', class: 'chart-axis-text' }, shortVal));
+  }
+
+  safe.forEach((d, idx) => {
+    const x0 = 54 + idx * 66;
+    const rh = Math.round((d.revenue / maxV) * maxBar);
+    const oh = Math.round((d.outflow / maxV) * maxBar);
+    svg.appendChild(svgEl('rect', {
+      x: x0, y: baseLine - Math.max(4, rh), width: 20, height: Math.max(4, rh), rx: 5, class: 'bar-in'
+    }, [svgEl('title', {}, `${d.label}: Revenue = ${formatMoney(d.revenue, currency)}`)]));
+    svg.appendChild(svgEl('rect', {
+      x: x0 + 23, y: baseLine - Math.max(4, oh), width: 20, height: Math.max(4, oh), rx: 5, class: 'bar-out'
+    }, [svgEl('title', {}, `${d.label}: Outflow = ${formatMoney(d.outflow, currency)}`)]));
+    svg.appendChild(svgEl('text', { x: x0 + 21.5, y: 166, 'text-anchor': 'middle', class: 'chart-label-text' }, d.label));
+  });
+  return svg;
+}
+
+/**
  * Animated dashed route preview SVG (pure SVG attributes, strict CSP safe).
  */
 export function buildRouteArrowSvg() {

@@ -3,7 +3,7 @@
  * Caches the local app shell so Moventra works inside godowns, basements, and remote sites.
  */
 
-const CACHE_NAME = 'moventra-shell-v4';
+const CACHE_NAME = 'moventra-shell-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,8 @@ const ASSETS = [
   './js/app.js',
   './js/crypto.js',
   './js/db.js',
+  './js/erp.js',
+  './js/erp_views.js',
   './js/icons.js',
   './js/ledger.js',
   './js/qr.js',

@@ -1087,6 +1087,10 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
 .print-label-name { font-weight: 700; font-size: 12px; }
 .print-label-sku { font-family: var(--font-mono); font-size: 11px; margin-top: 2px; }
 .print-label-meta { font-size: 10px; color: #475569; }
+.print-totals { max-width: 280px; margin-left: auto; margin-top: 12px; border-top: 1.5px solid #cbd5e1; padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+
+.line-row { display: grid; grid-template-columns: 2fr 0.7fr 0.9fr auto; gap: 8px; align-items: center; }
+.line-row-3 { grid-template-columns: 2fr 0.8fr auto; }
 
 @media print {
   body { background: #fff !important; color: #000 !important; }
@@ -1113,7 +1117,7 @@ progress.meter.meter-bad::-moz-progress-bar { background: var(--danger); }
   .topbar { padding: 10px 14px; }
   .content { padding: 14px 12px 92px; }
   .hero-card { padding: 20px 18px; border-radius: 18px; }
-  .grid-3, .grid-2, .form-grid, .type-grid { grid-template-columns: 1fr; }
+  .grid-3, .grid-2, .form-grid, .type-grid, .line-row, .line-row-3 { grid-template-columns: 1fr; }
   .span-2 { grid-column: span 1; }
   .mobile-bottom-nav {
     display: grid;

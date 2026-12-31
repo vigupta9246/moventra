@@ -33,6 +33,15 @@ import {
 } from './ledger.js';
 import { renderQrSvgElement } from './qr.js';
 import { createDemoDataset } from './seed.js';
+import { computeFinancialState } from './erp.js';
+import {
+  viewOrders,
+  viewBilling,
+  viewAccounts,
+  viewProduction,
+  openOrderFormModal,
+  openInvoiceFormModal
+} from './erp_views.js';
 import { icon } from './icons.js';
 import {
   el,
@@ -64,7 +73,16 @@ const APP_STATE = {
   items: [],
   movements: [],
   auditLogs: [],
+  orders: [],
+  invoices: [],
+  payments: [],
+  expenses: [],
+  boms: [],
+  workOrders: [],
+  orderFilter: 'ALL',
+  invFilter: 'ALL',
   computed: null,
+  fin: null,
   chainStatus: { valid: true, total: 0, brokenAtSeq: null, reason: 'Checking...' },
   locked: false,
   moveType: 'INWARD',
@@ -88,6 +106,15 @@ const NAV_GROUPS = [
     ]
   },
   {
+    title: 'ERP Suite',
+    items: [
+      { id: 'orders', label: 'Orders (PO / SO)', ico: 'orders' },
+      { id: 'billing', label: 'Billing & GST', ico: 'invoice' },
+      { id: 'accounts', label: 'Accounts & Khata', ico: 'bank' },
+      { id: 'production', label: 'Production (BOM)', ico: 'factory' }
+    ]
+  },
+  {
     title: 'Network & Tools',
     items: [
       { id: 'locations', label: 'Locations & Parties', ico: 'locations' },
@@ -106,13 +133,27 @@ const NAV_GROUPS = [
 const MOBILE_TABS = [
   { id: 'dashboard', label: 'Home', ico: 'dashboard' },
   { id: 'movement', label: 'Move', ico: 'movement' },
-  { id: 'items', label: 'Items', ico: 'items' },
-  { id: 'returnables', label: 'RGP', ico: 'returnable' },
-  { id: 'qr', label: 'QR', ico: 'qr' }
+  { id: 'orders', label: 'Orders', ico: 'orders' },
+  { id: 'billing', label: 'Billing', ico: 'invoice' },
+  { id: 'items', label: 'Items', ico: 'items' }
 ];
 
 function getMode() {
   return INDUSTRY_MODES[APP_STATE.settings.industryMode] || INDUSTRY_MODES.warehouse;
+}
+
+function erpCtx() {
+  const maps = getMaps();
+  return {
+    state: APP_STATE,
+    fin: APP_STATE.fin,
+    ...maps,
+    openModal,
+    closeModal,
+    renderOnly: render,
+    refreshAndRender: async () => { await refreshData(); render(); },
+    recompute: (moves) => computeInventoryState(APP_STATE.items, APP_STATE.locations, moves)
+  };
 }
 
 function getMaps() {
@@ -136,7 +177,14 @@ async function refreshData() {
   APP_STATE.items = loaded.items;
   APP_STATE.movements = loaded.movements;
   APP_STATE.auditLogs = loaded.auditLogs;
+  APP_STATE.orders = loaded.orders || [];
+  APP_STATE.invoices = loaded.invoices || [];
+  APP_STATE.payments = loaded.payments || [];
+  APP_STATE.expenses = loaded.expenses || [];
+  APP_STATE.boms = loaded.boms || [];
+  APP_STATE.workOrders = loaded.workOrders || [];
   APP_STATE.computed = computeInventoryState(APP_STATE.items, APP_STATE.locations, APP_STATE.movements);
+  APP_STATE.fin = computeFinancialState(APP_STATE.invoices, APP_STATE.payments, APP_STATE.expenses, APP_STATE.parties);
   APP_STATE.chainStatus = await verifyMovementChain(APP_STATE.movements);
   applyTheme();
 }
@@ -214,6 +262,12 @@ function openCommandPalette() {
       { label: 'Record Outward (Dispatch)', meta: 'Action', ico: 'outward', run: () => { APP_STATE.moveType = 'OUTWARD'; closeModal(); goto('movement'); } },
       { label: 'Issue Returnable Gate Pass (RGP)', meta: 'Action', ico: 'returnable', run: () => { APP_STATE.moveType = 'RGP_OUT'; closeModal(); goto('movement'); } },
       { label: 'Transfer Stock (A → B)', meta: 'Action', ico: 'transfer', run: () => { APP_STATE.moveType = 'TRANSFER'; closeModal(); goto('movement'); } },
+      { label: 'New Purchase Order (PO)', meta: 'ERP Orders', ico: 'orders', run: () => { closeModal(); openOrderFormModal('PO', erpCtx()); } },
+      { label: 'New Sales Order (SO)', meta: 'ERP Orders', ico: 'orders', run: () => { closeModal(); openOrderFormModal('SO', erpCtx()); } },
+      { label: 'New GST / Tax Invoice', meta: 'ERP Billing', ico: 'invoice', run: () => { closeModal(); openInvoiceFormModal('SALES_INV', erpCtx()); } },
+      { label: 'New Vendor Bill', meta: 'ERP Billing', ico: 'invoice', run: () => { closeModal(); openInvoiceFormModal('PURCHASE_BILL', erpCtx()); } },
+      { label: 'Open Accounts, Khata & P&L', meta: 'ERP Finance', ico: 'bank', run: () => { closeModal(); goto('accounts'); } },
+      { label: 'Open Manufacturing & BOM', meta: 'ERP Build', ico: 'factory', run: () => { closeModal(); goto('production'); } },
       { label: 'Add New Product / Asset', meta: 'Catalog', ico: 'plus', run: () => { closeModal(); openItemFormModal(); } },
       { label: 'Add Location (Godown / Store / Van)', meta: 'Network', ico: 'locations', run: () => { closeModal(); openLocationFormModal(); } },
       { label: 'Open Security & Backup Vault', meta: 'System', ico: 'shield', run: () => { closeModal(); goto('security'); } },
@@ -225,6 +279,22 @@ function openCommandPalette() {
         meta: 'Item Passport',
         ico: 'items',
         run: () => { closeModal(); openPassportModal(it.id); }
+      });
+    }
+    for (const inv of APP_STATE.invoices.slice(0, 8)) {
+      actions.push({
+        label: `${inv.docNo} — ${formatMoney(inv.grandTotal, APP_STATE.settings.currency)}`,
+        meta: inv.kind === 'SALES_INV' ? 'Sales Invoice' : 'Vendor Bill',
+        ico: 'invoice',
+        run: () => { closeModal(); goto('billing'); }
+      });
+    }
+    for (const ord of APP_STATE.orders.slice(0, 8)) {
+      actions.push({
+        label: `${ord.docNo} (${ord.kind})`,
+        meta: 'Order',
+        ico: 'orders',
+        run: () => { closeModal(); goto('orders'); }
       });
     }
     for (const mv of [...APP_STATE.movements].sort((a, b) => b.seq - a.seq).slice(0, 10)) {
@@ -683,7 +753,7 @@ function viewDashboard() {
   // Stunning Guided Launchpad when empty (instant comprehension for anyone!)
   if (APP_STATE.items.length === 0 && APP_STATE.movements.length === 0) {
     wrap.appendChild(el('section', { class: 'hero-card' }, [
-      el('span', { class: 'hero-pill' }, [icon('spark', 13), '₹0 Offline-First • Zero External APIs • SHA-256 Secured']),
+      el('span', { class: 'hero-pill' }, [icon('spark', 13), '₹0 Offline ERP • PO/SO • GST Billing • Khata • BOM • SHA-256']),
       el('h2', { class: 'hero-title', text: 'Track every product coming in, moving out, and returning back — in one calm workspace.' }),
       el('p', { class: 'hero-sub', text: 'Chahe godown ho, factory gate, retail store, service van, ya workshop — Moventra bina internet aur bina monthly fee ke chalta hai. 1 click mein live sample data explore karein ya apna business turant start karein.' }),
       el('div', { class: 'hero-actions' }, [
@@ -766,6 +836,45 @@ function viewDashboard() {
       ]),
       el('div', { class: `kpi-value ${APP_STATE.chainStatus.valid ? 'text-success' : 'text-danger'}`, text: APP_STATE.chainStatus.valid ? '100%' : 'ALERT' }),
       el('div', { class: 'kpi-meta' }, [APP_STATE.chainStatus.valid ? 'SHA-256 chain verified' : 'Tamper detected!'])
+    ])
+  ]));
+
+  // ERP Business Pulse Strip (Revenue, AR, AP, Net Profit)
+  const fin = APP_STATE.fin;
+  const cur = APP_STATE.settings.currency;
+  const profitOk = fin.netProfitAccrual >= 0;
+  wrap.appendChild(el('section', { class: 'grid grid-4' }, [
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('billing') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'ERP Sales Revenue' }),
+        el('div', { class: 'icon-tile tile-violet' }, [icon('trendUp', 18)])
+      ]),
+      el('div', { class: 'kpi-value', text: formatMoney(fin.totalSalesInvoiced, cur) }),
+      el('div', { class: 'kpi-meta good', text: `Collected: ${formatMoney(fin.totalSalesCollected, cur)}` })
+    ]),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('accounts') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'Receivable (Customer AR)' }),
+        el('div', { class: 'icon-tile tile-warning' }, [icon('invoice', 18)])
+      ]),
+      el('div', { class: 'kpi-value text-warning', text: formatMoney(fin.totalReceivable, cur) }),
+      el('div', { class: `kpi-meta ${fin.overdueReceivableCount > 0 ? 'bad' : ''}`, text: fin.overdueReceivableCount > 0 ? `${fin.overdueReceivableCount} overdue invoice(s)!` : 'Party Khata synced' })
+    ]),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('orders') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'Active Orders (PO / SO)' }),
+        el('div', { class: 'icon-tile tile-info' }, [icon('orders', 18)])
+      ]),
+      el('div', { class: 'kpi-value', text: `${APP_STATE.orders.filter((o) => o.status !== 'FULFILLED').length}` }),
+      el('div', { class: 'kpi-meta', text: `${APP_STATE.boms.length} BOM recipe(s) ready` })
+    ]),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('accounts') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'Net Operating Profit' }),
+        el('div', { class: `icon-tile ${profitOk ? 'tile-success' : 'tile-danger'}` }, [icon('bank', 18)])
+      ]),
+      el('div', { class: `kpi-value ${profitOk ? 'text-success' : 'text-danger'}`, text: formatMoney(fin.netProfitAccrual, cur) }),
+      el('div', { class: 'kpi-meta', text: `Expenses: ${formatMoney(fin.totalExpenses, cur)}` })
     ])
   ]));
 
@@ -1673,6 +1782,12 @@ async function loadDemo() {
   await putMany('parties', demo.parties);
   await putMany('items', demo.items);
   await putMany('movements', demo.movements);
+  await putMany('orders', demo.orders || []);
+  await putMany('invoices', demo.invoices || []);
+  await putMany('payments', demo.payments || []);
+  await putMany('expenses', demo.expenses || []);
+  await putMany('boms', demo.boms || []);
+  await putMany('work_orders', demo.workOrders || []);
   await Promise.all([
     setSetting('businessName', 'Moventra Demo Ops'),
     setSetting('industryMode', APP_STATE.settings.industryMode || 'warehouse'),
@@ -1731,6 +1846,7 @@ function render() {
 
   const m = getMode();
   const overdueCount = APP_STATE.computed ? APP_STATE.computed.returnables.filter((r) => r.status === 'OVERDUE').length : 0;
+  const overdueInvCount = APP_STATE.fin ? APP_STATE.fin.overdueReceivableCount + APP_STATE.fin.overduePayableCount : 0;
 
   const backdrop = el('div', {
     class: `sidebar-backdrop ${APP_STATE.sidebarOpen ? 'open' : ''}`,
@@ -1751,7 +1867,9 @@ function render() {
         const active = APP_STATE.tab === nd.id;
         const badge = nd.id === 'returnables' && overdueCount > 0
           ? el('span', { class: 'nav-badge alert', text: `${overdueCount}` })
-          : null;
+          : (nd.id === 'billing' && overdueInvCount > 0
+            ? el('span', { class: 'nav-badge alert', text: `${overdueInvCount}` })
+            : null);
         return el('button', {
           type: 'button',
           class: `nav-item ${active ? 'active' : ''}`,
@@ -1777,6 +1895,10 @@ function render() {
     movement: ['Quick Movement Studio', 'Inward • Outward • Transfer • RGP • Return QC'],
     items: ['Items & Custody Passports', 'Complete lifecycle history of every SKU & asset'],
     returnables: ['Returnables (RGP) Radar', 'Overdue countdowns, partial returns & QC grading'],
+    orders: ['Orders Management (PO & SO)', 'Create, receive GRN, dispatch & convert to GST invoice'],
+    billing: ['Billing & Tax Invoices', 'GST CGST/SGST/IGST, vendor bills, PDF print & payments'],
+    accounts: ['Accounts, Party Khata & P&L', 'Profit & Loss, 6-month cashflow, AR/AP & expenses'],
+    production: ['Manufacturing & BOM', 'Assembly recipes, stock checks & atomic work orders'],
     locations: ['Locations & Parties', `${m.locWord} and partner directory`],
     qr: ['QR Pass & Label Center', '100% local offline ISO/IEC 18004 QR codes'],
     security: ['Security Vault & Backups', 'SHA-256 tamper-proof chain & AES-256-GCM backups'],
@@ -1823,6 +1945,10 @@ function render() {
     case 'movement': viewEl = viewMovement(); break;
     case 'items': viewEl = viewItems(); break;
     case 'returnables': viewEl = viewReturnables(); break;
+    case 'orders': viewEl = viewOrders(erpCtx()); break;
+    case 'billing': viewEl = viewBilling(erpCtx()); break;
+    case 'accounts': viewEl = viewAccounts(erpCtx()); break;
+    case 'production': viewEl = viewProduction(erpCtx()); break;
     case 'locations': viewEl = viewLocations(); break;
     case 'qr': viewEl = viewQrCenter(); break;
     case 'security': viewEl = viewSecurity(); break;

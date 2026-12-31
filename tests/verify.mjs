@@ -26,6 +26,13 @@ import {
   buildChainedMovement,
   csvCell
 } from '../js/ledger.js';
+import {
+  computeOrderProgress,
+  computeInvoiceTotals,
+  validatePaymentAmount,
+  computeFinancialState,
+  checkBomAvailability
+} from '../js/erp.js';
 import { generateQrMatrix } from '../js/qr.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -118,10 +125,47 @@ async function runTests() {
     );
   }
 
-  console.log('5) Static Security & Zero-API Audit...');
+  console.log('5) Testing ERP Engine (PO/SO, GST, Payments, Khata, P&L, BOM)...');
+  const ordProg = computeOrderProgress({ lines: [{ qty: 10, fulfilledQty: 4, unitPrice: 100 }, { qty: 5, fulfilledQty: 5, unitPrice: 200 }] });
+  check('Order progress computes PARTIAL 60% & total 2000', ordProg.status === 'PARTIAL' && ordProg.pct === 60 && ordProg.totalAmount === 2000);
+
+  const gstSplit = computeInvoiceTotals([{ qty: 2, unitPrice: 500 }], 'CGST_SGST', 18, 100);
+  check('CGST/SGST tax math exact (900 taxable + 81 + 81 = 1062)', gstSplit.taxable === 900 && gstSplit.cgst === 81 && gstSplit.sgst === 81 && gstSplit.grandTotal === 1062);
+
+  const igst = computeInvoiceTotals([{ qty: 1, unitPrice: 1000 }], 'IGST', 12, 0);
+  check('IGST tax math exact (1000 + 120 = 1120)', igst.igst === 120 && igst.grandTotal === 1120);
+
+  let overpayBlocked = false;
+  try {
+    validatePaymentAmount({ grandTotal: 1000 }, 600, 500);
+  } catch { overpayBlocked = true; }
+  check('Invoice overpayment blocked', overpayBlocked);
+
+  const fin = computeFinancialState(
+    [
+      { id: 'inv1', kind: 'SALES_INV', partyId: 'c1', date: '2026-12-10', dueDate: '2026-12-01', grandTotal: 1000 },
+      { id: 'bill1', kind: 'PURCHASE_BILL', partyId: 's1', date: '2026-12-10', dueDate: '2027-01-10', grandTotal: 400 }
+    ],
+    [
+      { invoiceId: 'inv1', amount: 300 },
+      { invoiceId: 'bill1', amount: 150 }
+    ],
+    [{ date: '2026-12-15', category: 'Rent', amount: 200 }],
+    [{ id: 'c1', name: 'Cust' }, { id: 's1', name: 'Supp' }]
+  );
+  check('ERP AR=700, AP=250, NetProfit=400, Cashflow=-50',
+    fin.totalReceivable === 700 && fin.totalPayable === 250 && fin.netProfitAccrual === 400 && fin.netCashflow === -50
+  );
+  check('Overdue sales invoice detected in AR', fin.overdueReceivableCount === 1 && fin.invoices[0].status === 'OVERDUE');
+
+  const bomOk = checkBomAvailability({ components: [{ itemId: 'i1', qtyPerUnit: 2 }] }, 2, st, 'l1');
+  const bomShort = checkBomAvailability({ components: [{ itemId: 'i1', qtyPerUnit: 2 }] }, 10, st, 'l1');
+  check('BOM availability check passes when stocked & flags shortage', bomOk.canBuild && !bomShort.canBuild && bomShort.requirements[0].shortage > 0);
+
+  console.log('6) Static Security & Zero-API Audit...');
   const files = [
     'index.html', 'styles.css', 'sw.js',
-    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/icons.js', 'js/ledger.js', 'js/qr.js', 'js/seed.js', 'js/ui.js'
+    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/erp.js', 'js/erp_views.js', 'js/icons.js', 'js/ledger.js', 'js/qr.js', 'js/seed.js', 'js/ui.js'
   ];
   for (const f of files) {
     const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
