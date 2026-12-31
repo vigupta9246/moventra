@@ -1,0 +1,14 @@
+{
+  "name": "moventra-inventory-os",
+  "version": "1.0.0",
+  "description": "Zero-budget, zero-external-API, offline-first end-to-end Movement & Inventory OS with SHA-256 tamper-evident ledger and AES-256-GCM encrypted backups.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/verify.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
