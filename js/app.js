@@ -1,12 +1,10 @@
 /**
- * Moventra — Main Application Controller
- * Zero external APIs, zero innerHTML injection, offline-first IndexedDB,
- * SHA-256 tamper-evident ledger, AES-256-GCM encrypted backup vault.
+ * Moventra v2 — Main Application Controller
+ * High-craft, icon-rich, animated, zero-API, zero-innerHTML, strict-CSP safe PWA.
  */
 
 import {
   verifyMovementChain,
-  computeMovementHash,
   hashSecret,
   verifySecret,
   encryptVaultBackup,
@@ -35,14 +33,16 @@ import {
 } from './ledger.js';
 import { renderQrSvgElement } from './qr.js';
 import { createDemoDataset } from './seed.js';
+import { icon } from './icons.js';
 import {
   el,
   clear,
   formatMoney,
-  formatDateShort,
   formatDateTime,
   showToast,
   buildVelocityChart,
+  buildDistributionDonut,
+  buildRouteArrowSvg,
   compressImageToDataUrl,
   triggerDownload
 } from './ui.js';
@@ -77,15 +77,38 @@ const APP_STATE = {
   dryRunTamperReport: null
 };
 
-const NAV_DEFS = [
-  { id: 'dashboard', label: 'Control Tower' },
-  { id: 'movement', label: 'Quick Movement' },
-  { id: 'items', label: 'Items & Passport' },
-  { id: 'returnables', label: 'Returnables (RGP)' },
-  { id: 'locations', label: 'Locations & Parties' },
-  { id: 'qr', label: 'QR Pass Center' },
-  { id: 'security', label: 'Security & Backup' },
-  { id: 'settings', label: 'Settings & Mode' }
+const NAV_GROUPS = [
+  {
+    title: 'Operations',
+    items: [
+      { id: 'dashboard', label: 'Control Tower', ico: 'dashboard' },
+      { id: 'movement', label: 'Quick Movement', ico: 'movement' },
+      { id: 'items', label: 'Items & Passport', ico: 'items' },
+      { id: 'returnables', label: 'Returnables (RGP)', ico: 'returnable' }
+    ]
+  },
+  {
+    title: 'Network & Tools',
+    items: [
+      { id: 'locations', label: 'Locations & Parties', ico: 'locations' },
+      { id: 'qr', label: 'QR Pass Center', ico: 'qr' }
+    ]
+  },
+  {
+    title: 'Trust & System',
+    items: [
+      { id: 'security', label: 'Security & Backup', ico: 'shield' },
+      { id: 'settings', label: 'Settings & Mode', ico: 'settings' }
+    ]
+  }
+];
+
+const MOBILE_TABS = [
+  { id: 'dashboard', label: 'Home', ico: 'dashboard' },
+  { id: 'movement', label: 'Move', ico: 'movement' },
+  { id: 'items', label: 'Items', ico: 'items' },
+  { id: 'returnables', label: 'RGP', ico: 'returnable' },
+  { id: 'qr', label: 'QR', ico: 'qr' }
 ];
 
 function getMode() {
@@ -120,12 +143,21 @@ async function refreshData() {
 
 function badgeClassForMove(type) {
   const meta = MOVEMENT_TYPES[type];
-  if (!meta) return 'badge-muted';
+  if (!meta) return 'badge badge-muted';
   if (meta.badge === 'success') return 'badge badge-success';
   if (meta.badge === 'primary') return 'badge badge-primary';
   if (meta.badge === 'info') return 'badge badge-info';
   if (meta.badge === 'warning') return 'badge badge-warning';
   return 'badge badge-muted';
+}
+
+function moveIconName(type) {
+  if (type === 'INWARD') return 'inward';
+  if (type === 'OUTWARD') return 'outward';
+  if (type === 'TRANSFER') return 'transfer';
+  if (type === 'RGP_OUT') return 'returnable';
+  if (type === 'RETURN_IN') return 'returnIn';
+  return 'adjust';
 }
 
 function badgeClassForRgp(status) {
@@ -136,7 +168,7 @@ function badgeClassForRgp(status) {
   return 'badge badge-muted';
 }
 
-/* ==================== MODAL SYSTEM ==================== */
+/* ==================== MODAL & COMMAND PALETTE ==================== */
 function closeModal() {
   const root = document.getElementById('modalRoot');
   clear(root);
@@ -147,7 +179,9 @@ function closeModal() {
 function openModal(title, subtitle, bodyNode) {
   const root = document.getElementById('modalRoot');
   clear(root);
-  const closeBtn = el('button', { type: 'button', class: 'btn btn-sm', text: 'Close ✕', onClick: closeModal });
+  const closeBtn = el('button', { type: 'button', class: 'btn btn-sm', 'aria-label': 'Close modal', onClick: closeModal }, [
+    icon('close', 15), 'Close'
+  ]);
   const panel = el('div', { class: 'modal-panel' }, [
     el('div', { class: 'modal-head' }, [
       el('div', {}, [
@@ -166,6 +200,61 @@ function openModal(title, subtitle, bodyNode) {
   };
 }
 
+function openCommandPalette() {
+  const listEl = el('div', { class: 'cmd-list' });
+  const input = el('input', {
+    class: 'input', type: 'search', placeholder: 'Search screens, SKUs, Gate Passes, or quick actions...'
+  });
+
+  const buildEntries = (q) => {
+    clear(listEl);
+    const term = q.trim().toLowerCase();
+    const actions = [
+      { label: 'Record Inward (Receive Stock)', meta: 'Action', ico: 'inward', run: () => { APP_STATE.moveType = 'INWARD'; closeModal(); goto('movement'); } },
+      { label: 'Record Outward (Dispatch)', meta: 'Action', ico: 'outward', run: () => { APP_STATE.moveType = 'OUTWARD'; closeModal(); goto('movement'); } },
+      { label: 'Issue Returnable Gate Pass (RGP)', meta: 'Action', ico: 'returnable', run: () => { APP_STATE.moveType = 'RGP_OUT'; closeModal(); goto('movement'); } },
+      { label: 'Transfer Stock (A → B)', meta: 'Action', ico: 'transfer', run: () => { APP_STATE.moveType = 'TRANSFER'; closeModal(); goto('movement'); } },
+      { label: 'Add New Product / Asset', meta: 'Catalog', ico: 'plus', run: () => { closeModal(); openItemFormModal(); } },
+      { label: 'Add Location (Godown / Store / Van)', meta: 'Network', ico: 'locations', run: () => { closeModal(); openLocationFormModal(); } },
+      { label: 'Open Security & Backup Vault', meta: 'System', ico: 'shield', run: () => { closeModal(); goto('security'); } },
+      { label: 'Open QR Pass & Label Center', meta: 'Tools', ico: 'qr', run: () => { closeModal(); goto('qr'); } }
+    ];
+    for (const it of APP_STATE.items) {
+      actions.push({
+        label: `${it.name} (${it.sku})`,
+        meta: 'Item Passport',
+        ico: 'items',
+        run: () => { closeModal(); openPassportModal(it.id); }
+      });
+    }
+    for (const mv of [...APP_STATE.movements].sort((a, b) => b.seq - a.seq).slice(0, 10)) {
+      actions.push({
+        label: `${mv.passNo} — ${mv.type} (${mv.qty})`,
+        meta: 'Gate Pass',
+        ico: moveIconName(mv.type),
+        run: () => { APP_STATE.lastCreatedPass = mv; closeModal(); goto('movement'); }
+      });
+    }
+
+    const filtered = actions.filter((a) => !term || a.label.toLowerCase().includes(term) || a.meta.toLowerCase().includes(term));
+    if (filtered.length === 0) {
+      listEl.appendChild(el('div', { class: 'muted text-xs text-center mt-2', text: 'No matching commands or records.' }));
+      return;
+    }
+    for (const a of filtered.slice(0, 14)) {
+      listEl.appendChild(el('button', { type: 'button', class: 'cmd-item', onClick: a.run }, [
+        el('span', { class: 'cmd-item-left' }, [icon(a.ico, 16, 'text-primary'), a.label]),
+        el('span', { class: 'badge badge-muted', text: a.meta })
+      ]));
+    }
+  };
+
+  input.addEventListener('input', () => buildEntries(input.value));
+  buildEntries('');
+  openModal('Quick Search & Jump', 'Press Ctrl+K anytime to jump to any SKU, Gate Pass, or action', el('div', { class: 'grid gap-sm' }, [input, listEl]));
+  setTimeout(() => input.focus(), 40);
+}
+
 /* ==================== PRINT ENGINE ==================== */
 function printPass(move) {
   const { itemMap, locMap, partyMap } = getMaps();
@@ -181,7 +270,7 @@ function printPass(move) {
     el('div', { class: 'row between print-pass-head' }, [
       el('div', {}, [
         el('div', { class: 'print-pass-title', text: `${APP_STATE.settings.businessName} — GATE PASS` }),
-        el('div', { class: 'print-pass-sub', text: `Powered by Moventra • Pass #${move.passNo} • Type: ${move.type}` })
+        el('div', { class: 'print-pass-sub', text: `Moventra OS • Pass #${move.passNo} • Type: ${move.type}` })
       ]),
       el('div', { class: 'print-pass-date', text: formatDateTime(move.createdAt) })
     ]),
@@ -220,11 +309,8 @@ function printAllSkuLabels() {
   printArea.appendChild(el('h2', { class: 'print-sheet-title', text: `${APP_STATE.settings.businessName} — SKU QR Label Sheet` }));
   const grid = el('div', { class: 'print-qr-grid' });
   for (const it of APP_STATE.items) {
-    const payload = `SKU:${it.sku}|${it.id}`;
     grid.appendChild(el('div', { class: 'print-label-card' }, [
-      el('div', { class: 'print-label-qr' }, [
-        renderQrSvgElement(payload, 110, 2)
-      ]),
+      el('div', { class: 'print-label-qr' }, [renderQrSvgElement(`SKU:${it.sku}|${it.id}`, 110, 2)]),
       el('div', { class: 'print-label-name', text: it.name }),
       el('div', { class: 'print-label-sku', text: it.sku }),
       el('div', { class: 'print-label-meta', text: `${it.category || 'General'} • ${it.uom}` })
@@ -249,29 +335,50 @@ function buildGatePassCard(move) {
         el('div', { class: 'text-xs fw-bold text-primary tracking-wide', text: 'DIGITAL GATE PASS' }),
         el('div', { class: 'mono fw-bold', text: move.passNo })
       ]),
-      el('span', { class: badgeClassForMove(move.type), text: move.type })
+      el('span', { class: badgeClassForMove(move.type) }, [icon(moveIconName(move.type), 12), move.type])
     ]),
     el('div', { class: 'pass-body' }, [
-      renderQrSvgElement(qrPayload, 116, 2),
+      renderQrSvgElement(qrPayload, 118, 2),
       el('div', { class: 'pass-details' }, [
         el('div', { class: 'fw-bold', text: it ? `${it.name} (${it.sku})` : move.itemId }),
         el('div', { class: 'pass-kv' }, [el('span', { text: 'Quantity' }), el('span', { class: 'mono fw-bold', text: `${move.qty} ${it ? it.uom : ''}` })]),
         el('div', { class: 'pass-kv' }, [el('span', { text: 'From' }), el('span', { text: fromL ? fromL.name : 'External' })]),
         el('div', { class: 'pass-kv' }, [el('span', { text: 'To' }), el('span', { text: toL ? toL.name : (party ? party.name : 'External') })]),
         move.vehicleNo ? el('div', { class: 'pass-kv' }, [el('span', { text: 'Vehicle' }), el('span', { class: 'mono', text: move.vehicleNo })]) : null,
-        move.dueDate ? el('div', { class: 'pass-kv' }, [el('span', { text: 'Return Due' }), el('span', { class: 'mono fw-bold', text: move.dueDate })]) : null,
+        move.dueDate ? el('div', { class: 'pass-kv' }, [el('span', { text: 'Return Due' }), el('span', { class: 'mono fw-bold text-warning', text: move.dueDate })]) : null,
         move.qcGrade ? el('div', { class: 'pass-kv' }, [el('span', { text: 'QC Grade' }), el('span', { text: `Grade ${move.qcGrade}` })]) : null
       ])
     ]),
-    el('div', { class: 'text-xs muted mono', text: `Hash: ${move.hash.slice(0, 22)}... • 100% Offline QR` }),
+    el('div', { class: 'text-xs muted mono', text: `SHA-256: ${move.hash.slice(0, 22)}... • Offline QR` }),
     el('div', { class: 'row' }, [
-      el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Print / Save PDF', onClick: () => printPass(move) }),
-      it ? el('button', { type: 'button', class: 'btn btn-sm', text: 'View Passport', onClick: () => openPassportModal(it.id) }) : null
+      el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => printPass(move) }, [icon('printer', 14), 'Print / PDF']),
+      it ? el('button', { type: 'button', class: 'btn btn-sm', onClick: () => openPassportModal(it.id) }, [icon('items', 14), 'Passport']) : null
     ])
   ]);
 }
 
-/* ==================== MODALS (ITEM / LOCATION / PARTY / PASSPORT / RETURN) ==================== */
+/* ==================== WORKFLOW STRIP ==================== */
+function buildWorkflowStrip() {
+  const m = getMode();
+  const steps = [
+    { num: 'Step 1', title: m.inLabel, sub: 'Receive & log goods', ico: 'inward', tile: 'tile-success', go: () => { APP_STATE.moveType = 'INWARD'; goto('movement'); } },
+    { num: 'Step 2', title: m.transferLabel, sub: 'Move A → B / Van', ico: 'transfer', tile: 'tile-info', go: () => { APP_STATE.moveType = 'TRANSFER'; goto('movement'); } },
+    { num: 'Step 3', title: m.outLabel, sub: 'Dispatch + QR pass', ico: 'outward', tile: 'tile-violet', go: () => { APP_STATE.moveType = 'OUTWARD'; goto('movement'); } },
+    { num: 'Step 4', title: m.rgpLabel, sub: 'Track & return QC', ico: 'returnable', tile: 'tile-warning', go: () => goto('returnables') }
+  ];
+  return el('section', { class: 'flow-strip' }, steps.map((s) =>
+    el('button', { type: 'button', class: 'flow-step', onClick: s.go }, [
+      el('div', { class: `icon-tile ${s.tile}` }, [icon(s.ico, 19)]),
+      el('div', {}, [
+        el('div', { class: 'flow-step-num', text: s.num }),
+        el('div', { class: 'flow-step-title', text: s.title }),
+        el('div', { class: 'flow-step-sub', text: s.sub })
+      ])
+    ])
+  ));
+}
+
+/* ==================== MODALS ==================== */
 function openPassportModal(itemId) {
   const { locMap, partyMap } = getMaps();
   const it = APP_STATE.items.find((x) => x.id === itemId);
@@ -281,30 +388,29 @@ function openPassportModal(itemId) {
 
   const body = el('div', { class: 'grid gap-md' }, [
     el('div', { class: 'row between' }, [
-      renderQrSvgElement(`SKU:${it.sku}|${it.id}`, 96, 2),
+      renderQrSvgElement(`SKU:${it.sku}|${it.id}`, 98, 2),
       el('div', { class: 'grid grid-4 flex-1' }, [
-        el('div', { class: 'card card-pad-md' }, [
+        el('div', { class: 'card card-pad-md card-sub-panel' }, [
           el('div', { class: 'kpi-label', text: 'Available' }),
           el('div', { class: 'mono fw-bold text-lg text-success', text: `${tot.available}` })
         ]),
-        el('div', { class: 'card card-pad-md' }, [
+        el('div', { class: 'card card-pad-md card-sub-panel' }, [
           el('div', { class: 'kpi-label', text: 'Out (RGP)' }),
           el('div', { class: 'mono fw-bold text-lg text-warning', text: `${tot.outOnReturnable}` })
         ]),
-        el('div', { class: 'card card-pad-md' }, [
+        el('div', { class: 'card card-pad-md card-sub-panel' }, [
           el('div', { class: 'kpi-label', text: 'Quarantine' }),
           el('div', { class: 'mono fw-bold text-lg text-info', text: `${tot.quarantine}` })
         ]),
-        el('div', { class: 'card card-pad-md' }, [
+        el('div', { class: 'card card-pad-md card-sub-panel' }, [
           el('div', { class: 'kpi-label', text: 'Scrapped' }),
           el('div', { class: 'mono fw-bold text-lg text-danger', text: `${tot.scrapped}` })
         ])
       ])
     ]),
-    // Per location breakdown
     Object.keys(tot.byLocation).length > 0 ? el('div', {}, [
       el('div', { class: 'text-xs fw-bold muted mb-1', text: 'STOCK BY LOCATION' }),
-      el('div', { class: 'row' }, Object.entries(tot.byLocation).map(([lid, b]) => {
+      el('div', { class: 'pill-row' }, Object.entries(tot.byLocation).map(([lid, b]) => {
         const loc = locMap.get(lid);
         return el('span', { class: 'badge badge-muted', text: `${loc ? loc.name : lid}: ${b.available} avl` });
       }))
@@ -319,7 +425,7 @@ function openPassportModal(itemId) {
           const p = partyMap.get(m.partyId);
           return el('div', { class: 'timeline-item' }, [
             el('div', { class: 'timeline-top' }, [
-              el('span', { class: badgeClassForMove(m.type), text: `${m.type} • ${m.passNo}` }),
+              el('span', { class: badgeClassForMove(m.type) }, [icon(moveIconName(m.type), 12), `${m.type} • ${m.passNo}`]),
               el('span', { class: 'mono text-xs muted', text: formatDateTime(m.createdAt) })
             ]),
             el('div', { class: 'fw-bold', text: `Qty: ${m.qty} ${it.uom}${m.qcGrade ? ` • QC Grade ${m.qcGrade}` : ''}` }),
@@ -328,14 +434,14 @@ function openPassportModal(itemId) {
             m.photoData && m.photoData.startsWith('data:image/') ? el('img', { src: m.photoData, alt: 'Movement proof', class: 'photo-thumb mt-1' }) : null,
             el('div', { class: 'row between mt-1' }, [
               el('span', { class: 'text-xs muted', text: `By: ${m.actor} (${m.actorRole})` }),
-              el('button', { type: 'button', class: 'btn btn-sm', text: 'Print Pass', onClick: () => printPass(m) })
+              el('button', { type: 'button', class: 'btn btn-sm', onClick: () => printPass(m) }, [icon('printer', 13), 'Print Pass'])
             ])
           ]);
         }))
     ])
   ]);
 
-  openModal(`Digital Custody Passport — ${it.name}`, `${it.sku} • ${it.trackingMode} • Unit Cost: ${formatMoney(it.unitCost, APP_STATE.settings.currency)}`, body);
+  openModal(`Custody Passport — ${it.name}`, `${it.sku} • ${it.trackingMode} • Unit Cost: ${formatMoney(it.unitCost, APP_STATE.settings.currency)}`, body);
 }
 
 function openItemFormModal(existing = null) {
@@ -345,7 +451,7 @@ function openItemFormModal(existing = null) {
   }
   const fSku = el('input', { class: 'input mono', required: true, maxlength: 40, placeholder: 'SKU-001', value: existing ? existing.sku : `SKU-${Math.floor(100 + Math.random() * 899)}` });
   const fName = el('input', { class: 'input', required: true, maxlength: 120, placeholder: 'Product / Tool / Material name', value: existing ? existing.name : '' });
-  const fCat = el('input', { class: 'input', maxlength: 60, placeholder: 'Category (Tools, Packaging...)', value: existing ? existing.category : 'General' });
+  const fCat = el('input', { class: 'input', maxlength: 60, placeholder: 'Tools, Packaging, Raw Material...', value: existing ? existing.category : 'General' });
   const fUom = el('input', { class: 'input', required: true, maxlength: 20, placeholder: 'Pcs, Kg, Sets, Rolls', value: existing ? existing.uom : 'Pcs' });
   const fTrack = el('select', { class: 'select' }, [
     el('option', { value: 'BULK', selected: !existing || existing.trackingMode === 'BULK', text: 'BULK (Quantity)' }),
@@ -557,7 +663,7 @@ function openReturnModal(tracker) {
     el('div', { class: 'field' }, [el('label', { text: 'Receiving Location *' }), fLoc]),
     el('div', { class: 'field span-2' }, [el('label', { text: 'QC Inspection Grade *' }), fQc]),
     el('div', { class: 'field span-2' }, [el('label', { text: 'Inspection Notes' }), fNotes]),
-    el('div', { class: 'field span-2' }, [el('label', { text: 'Optional Photo Proof (Stored 100% Locally)' }), fPhoto]),
+    el('div', { class: 'field span-2' }, [el('label', { text: 'Optional Photo Proof (Stored Locally)' }), fPhoto]),
     el('div', { class: 'span-2 row row-end' }, [
       el('button', { type: 'button', class: 'btn', text: 'Cancel', onClick: closeModal }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Save Return & Update Stock' })
@@ -572,88 +678,99 @@ function viewDashboard() {
   const m = getMode();
   const c = APP_STATE.computed;
   const { itemMap, locMap, partyMap } = getMaps();
+  const wrap = el('div', { class: 'grid gap-lg view-enter' });
+
+  // Stunning Guided Launchpad when empty (instant comprehension for anyone!)
+  if (APP_STATE.items.length === 0 && APP_STATE.movements.length === 0) {
+    wrap.appendChild(el('section', { class: 'hero-card' }, [
+      el('span', { class: 'hero-pill' }, [icon('spark', 13), '₹0 Offline-First • Zero External APIs • SHA-256 Secured']),
+      el('h2', { class: 'hero-title', text: 'Track every product coming in, moving out, and returning back — in one calm workspace.' }),
+      el('p', { class: 'hero-sub', text: 'Chahe godown ho, factory gate, retail store, service van, ya workshop — Moventra bina internet aur bina monthly fee ke chalta hai. 1 click mein live sample data explore karein ya apna business turant start karein.' }),
+      el('div', { class: 'hero-actions' }, [
+        el('button', { type: 'button', class: 'btn-hero', onClick: loadDemo }, [icon('spark', 16), 'Explore with Sample Data (1-Click)']),
+        el('button', { type: 'button', class: 'btn-hero-ghost', onClick: () => openLocationFormModal() }, [icon('locations', 16), 'Add First Godown / Store']),
+        el('button', { type: 'button', class: 'btn-hero-ghost', onClick: () => openItemFormModal() }, [icon('plus', 16), 'Add First Item'])
+      ])
+    ]));
+
+    wrap.appendChild(buildWorkflowStrip());
+
+    wrap.appendChild(el('section', { class: 'grid grid-3' }, [
+      el('div', { class: 'card feature-card' }, [
+        el('div', { class: 'icon-tile tile-primary' }, [icon('qr', 20)]),
+        el('h3', { text: 'Instant Offline QR Passes' }),
+        el('p', { text: 'Har dispatch aur returnable gate pass ke liye real scannable QR code aur printable PDF — zero cloud vision API.' })
+      ]),
+      el('div', { class: 'card feature-card' }, [
+        el('div', { class: 'icon-tile tile-warning' }, [icon('returnable', 20)]),
+        el('h3', { text: 'Zero Leakage on Returnables' }),
+        el('p', { text: 'Tools, crates, job-work ya warranty items jo wapas aane hain — due-date countdown, partial returns & QC grading.' })
+      ]),
+      el('div', { class: 'card feature-card' }, [
+        el('div', { class: 'icon-tile tile-success' }, [icon('shield', 20)]),
+        el('h3', { text: 'Tamper-Proof Security Vault' }),
+        el('p', { text: 'SHA-256 hash-chained ledger + AES-256-GCM encrypted backup files (.mvault) + optional PBKDF2 App Lock.' })
+      ])
+    ]));
+    return wrap;
+  }
+
+  // Active Control Tower
   const todayKey = new Date().toISOString().slice(0, 10);
   const todayIn = APP_STATE.movements
     .filter((x) => (x.type === 'INWARD' || x.type === 'RETURN_IN') && String(x.createdAt).slice(0, 10) === todayKey)
     .reduce((s, x) => s + Number(x.qty || 0), 0);
   const overdueList = c.returnables.filter((r) => r.status === 'OVERDUE');
   const activeRgp = c.returnables.filter((r) => r.status !== 'CLOSED');
+  let totalScrapped = 0;
+  for (const tot of c.itemTotals.values()) totalScrapped += Math.max(0, tot.scrapped || 0);
 
-  const wrap = el('div', { class: 'grid gap-lg' });
+  // Quick 4-step Visual Workflow Strip
+  wrap.appendChild(buildWorkflowStrip());
 
-  // First-time onboarding banner
-  if (APP_STATE.items.length === 0 && APP_STATE.movements.length === 0) {
-    wrap.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'empty' }, [
-        el('h3', { text: 'Welcome to Moventra — Your ₹0 Secure Inventory OS' }),
-        el('p', { text: 'Sab data aapke device ke local IndexedDB mein encrypted & SHA-256 hash-chained store hota hai. Zero external API, zero monthly cost. Test karne ke liye 1-click demo data load karein ya seedha apna godown add karein.' }),
-        el('div', { class: 'row mt-2' }, [
-          el('button', { type: 'button', class: 'btn btn-primary', text: 'Load Demo Workspace (Sample Data)', onClick: loadDemo }),
-          el('button', { type: 'button', class: 'btn', text: '+ Add First Location', onClick: () => openLocationFormModal() }),
-          el('button', { type: 'button', class: 'btn', text: '+ Add First Item', onClick: () => openItemFormModal() })
-        ])
-      ])
-    ]));
-    return wrap;
-  }
-
-  // KPIs
+  // KPIs with tinted icon tiles
   wrap.appendChild(el('section', { class: 'grid grid-4' }, [
-    el('div', { class: 'card kpi' }, [
-      el('div', { class: 'kpi-label', text: 'Available Stock Value' }),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('items') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'Available Stock Value' }),
+        el('div', { class: 'icon-tile tile-primary' }, [icon('wallet', 18)])
+      ]),
       el('div', { class: 'kpi-value', text: formatMoney(c.totalValue, APP_STATE.settings.currency) }),
-      el('div', { class: 'kpi-meta good', text: `${c.totalAvailableUnits} units across ${APP_STATE.locations.length} sites` })
+      el('div', { class: 'kpi-meta good' }, [icon('items', 13), `${c.totalAvailableUnits} units • ${APP_STATE.locations.length} sites`])
     ]),
-    el('div', { class: 'card kpi' }, [
-      el('div', { class: 'kpi-label', text: `Today's ${m.inLabel}` }),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => { APP_STATE.moveType = 'INWARD'; goto('movement'); } }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: `Today's ${m.inLabel}` }),
+        el('div', { class: 'icon-tile tile-success' }, [icon('inward', 18)])
+      ]),
       el('div', { class: 'kpi-value', text: `${todayIn}` }),
-      el('div', { class: 'kpi-meta', text: `${APP_STATE.movements.length} total ledger entries` })
+      el('div', { class: 'kpi-meta' }, [icon('clock', 13), `${APP_STATE.movements.length} total ledger entries`])
     ]),
-    el('div', { class: 'card kpi' }, [
-      el('div', { class: 'kpi-label', text: `Out On ${m.rgpLabel}` }),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('returnables') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: `Out On ${m.rgpLabel}` }),
+        el('div', { class: 'icon-tile tile-warning' }, [icon('returnable', 18)])
+      ]),
       el('div', { class: 'kpi-value text-warning', text: `${c.totalOutRgp}` }),
-      el('div', { class: `kpi-meta ${overdueList.length > 0 ? 'bad' : 'good'}`, text: overdueList.length > 0 ? `${overdueList.length} overdue pass(es)!` : `${activeRgp.length} active pass(es)` })
+      el('div', { class: `kpi-meta ${overdueList.length > 0 ? 'bad' : 'good'}` }, [
+        icon(overdueList.length > 0 ? 'alert' : 'check', 13),
+        overdueList.length > 0 ? `${overdueList.length} overdue pass(es)!` : `${activeRgp.length} active pass(es)`
+      ])
     ]),
-    el('div', { class: 'card kpi' }, [
-      el('div', { class: 'kpi-label', text: 'Ledger Integrity' }),
+    el('div', { class: 'card kpi-card card-interactive', onClick: () => goto('security') }, [
+      el('div', { class: 'kpi-top' }, [
+        el('span', { class: 'kpi-label', text: 'Ledger Integrity' }),
+        el('div', { class: `icon-tile ${APP_STATE.chainStatus.valid ? 'tile-success' : 'tile-danger'}` }, [
+          icon(APP_STATE.chainStatus.valid ? 'shield' : 'shieldAlert', 18)
+        ])
+      ]),
       el('div', { class: `kpi-value ${APP_STATE.chainStatus.valid ? 'text-success' : 'text-danger'}`, text: APP_STATE.chainStatus.valid ? '100%' : 'ALERT' }),
-      el('div', { class: 'kpi-meta', text: APP_STATE.chainStatus.valid ? 'SHA-256 chain verified' : 'Tamper detected!' })
+      el('div', { class: 'kpi-meta' }, [APP_STATE.chainStatus.valid ? 'SHA-256 chain verified' : 'Tamper detected!'])
     ])
   ]));
 
-  // Chart + Radar
-  const daysSinceBackup = APP_STATE.settings.lastBackupAt
-    ? Math.floor((Date.now() - new Date(APP_STATE.settings.lastBackupAt).getTime()) / 86400000)
-    : null;
-
-  const alerts = [];
-  for (const ov of overdueList.slice(0, 2)) {
-    const it = itemMap.get(ov.move.itemId);
-    alerts.push(el('div', { class: 'alert-item alert-danger' }, [
-      el('strong', { class: 'text-danger', text: `Overdue Returnable (${Math.abs(ov.daysDelta)}d late)` }),
-      el('span', { text: `${ov.pendingQty}× ${it ? it.name : ov.move.itemId} (${ov.move.passNo})` })
-    ]));
-  }
-  for (const ls of c.lowStockItems.slice(0, 2)) {
-    alerts.push(el('div', { class: 'alert-item alert-warning' }, [
-      el('strong', { class: 'text-warning', text: 'Low Stock Alert' }),
-      el('span', { text: `${ls.item.name}: ${ls.available} avl (reorder at ${ls.item.reorderPoint})${ls.outOnReturnable ? ` • ${ls.outOnReturnable} out on RGP` : ''}` })
-    ]));
-  }
-  if (daysSinceBackup === null || daysSinceBackup >= 3) {
-    alerts.push(el('div', { class: 'alert-item' }, [
-      el('strong', { class: 'text-info', text: 'Backup Reminder' }),
-      el('span', { text: daysSinceBackup === null ? 'No encrypted backup taken yet. Save a .mvault file in Security & Backup.' : `Last encrypted backup was ${daysSinceBackup} day(s) ago.` })
-    ]));
-  }
-  if (alerts.length === 0) {
-    alerts.push(el('div', { class: 'alert-item alert-success' }, [
-      el('strong', { class: 'text-success', text: 'All Clear' }),
-      el('span', { text: 'No overdue returnables, no low stock risks, and recent backup verified.' })
-    ]));
-  }
-
-  wrap.appendChild(el('section', { class: 'grid grid-dash' }, [
+  // Analytics Row: Velocity Bar Chart + Stock Distribution Donut
+  wrap.appendChild(el('section', { class: 'grid grid-analytics' }, [
     el('div', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
@@ -661,62 +778,112 @@ function viewDashboard() {
           el('p', { class: 'card-sub', text: `${m.inLabel} vs ${m.outLabel} across all ${m.locWord}` })
         ]),
         el('div', { class: 'legend' }, [
-          el('span', {}, [el('span', { class: 'legend-dot legend-dot-in' }), 'In / Return']),
-          el('span', {}, [el('span', { class: 'legend-dot legend-dot-out' }), 'Out / RGP'])
+          el('span', { class: 'legend-item' }, [el('span', { class: 'legend-dot legend-dot-in' }), 'In / Return']),
+          el('span', { class: 'legend-item' }, [el('span', { class: 'legend-dot legend-dot-out' }), 'Out / RGP'])
         ])
       ]),
       el('div', { class: 'table-wrap' }, [buildVelocityChart(APP_STATE.movements)])
     ]),
     el('div', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
-        el('h2', { class: 'card-title', text: 'Smart Risk Radar' }),
-        el('span', { class: `badge ${overdueList.length > 0 ? 'badge-danger' : 'badge-muted'}`, text: `${alerts.length} item(s)` })
+        el('div', {}, [
+          el('h2', { class: 'card-title', text: 'Live Stock Distribution' }),
+          el('p', { class: 'card-sub', text: 'Instant snapshot of where every unit stands' })
+        ])
       ]),
-      el('div', { class: 'alert-list' }, alerts),
-      el('button', { type: 'button', class: 'btn btn-block mt-2', text: 'Open Returnables Radar →', onClick: () => goto('returnables') })
+      buildDistributionDonut(c.totalAvailableUnits, c.totalOutRgp, c.totalQuarantine, totalScrapped)
     ])
   ]));
 
-  // Recent Movements
-  const recent = [...APP_STATE.movements].sort((a, b) => b.seq - a.seq).slice(0, 8);
-  wrap.appendChild(el('section', { class: 'card' }, [
-    el('div', { class: 'card-header' }, [
+  // Radar + Recent Ledger
+  const daysSinceBackup = APP_STATE.settings.lastBackupAt
+    ? Math.floor((Date.now() - new Date(APP_STATE.settings.lastBackupAt).getTime()) / 86400000)
+    : null;
+  const alerts = [];
+  for (const ov of overdueList.slice(0, 2)) {
+    const it = itemMap.get(ov.move.itemId);
+    alerts.push(el('div', { class: 'alert-item alert-danger' }, [
+      icon('alert', 17, 'text-danger'),
       el('div', {}, [
-        el('h2', { class: 'card-title', text: 'Recent Append-Only Ledger' }),
-        el('p', { class: 'card-sub', text: 'Har transaction SHA-256 hash chain mein locked — silent edit impossible' })
-      ]),
-      el('button', { type: 'button', class: 'btn btn-sm', text: 'Inspect Security Chain →', onClick: () => goto('security') })
-    ]),
-    el('div', { class: 'table-wrap' }, [
-      el('table', {}, [
-        el('thead', {}, [el('tr', {}, [
-          el('th', { text: 'Seq / Pass' }),
-          el('th', { text: 'Flow' }),
-          el('th', { text: 'Item' }),
-          el('th', { text: 'Qty' }),
-          el('th', { text: 'Route' }),
-          el('th', { text: 'Hash / Action' })
-        ])]),
-        el('tbody', {}, recent.map((mv) => {
-          const it = itemMap.get(mv.itemId);
-          const fl = locMap.get(mv.fromLocId);
-          const tl = locMap.get(mv.toLocId);
-          const p = partyMap.get(mv.partyId);
-          return el('tr', {}, [
-            el('td', { class: 'mono' }, [`#${mv.seq} `, el('span', { class: 'muted', text: mv.passNo })]),
-            el('td', {}, [el('span', { class: badgeClassForMove(mv.type), text: mv.type })]),
-            el('td', { class: 'fw-bold', text: it ? it.name : mv.itemId }),
-            el('td', { class: 'mono fw-bold', text: `${mv.qty}` }),
-            el('td', { class: 'muted', text: `${fl ? fl.name : 'External'} → ${tl ? tl.name : (p ? p.name : 'External')}` }),
-            el('td', {}, [
-              el('div', { class: 'row' }, [
-                el('span', { class: 'mono text-xs muted', text: `${mv.hash.slice(0, 8)}...` }),
-                el('button', { type: 'button', class: 'btn btn-sm', text: 'QR Pass', onClick: () => { APP_STATE.lastCreatedPass = mv; goto('movement'); } })
-              ])
-            ])
-          ]);
-        }))
+        el('strong', { class: 'text-danger', text: `Overdue Returnable (${Math.abs(ov.daysDelta)}d late)` }),
+        el('span', { text: `${ov.pendingQty}× ${it ? it.name : ov.move.itemId} (${ov.move.passNo})` })
       ])
+    ]));
+  }
+  for (const ls of c.lowStockItems.slice(0, 2)) {
+    alerts.push(el('div', { class: 'alert-item alert-warning' }, [
+      icon('clock', 17, 'text-warning'),
+      el('div', {}, [
+        el('strong', { class: 'text-warning', text: 'Low Stock Alert' }),
+        el('span', { text: `${ls.item.name}: ${ls.available} avl (reorder at ${ls.item.reorderPoint})` })
+      ])
+    ]));
+  }
+  if (daysSinceBackup === null || daysSinceBackup >= 3) {
+    alerts.push(el('div', { class: 'alert-item' }, [
+      icon('shield', 17, 'text-info'),
+      el('div', {}, [
+        el('strong', { class: 'text-info', text: 'Backup Reminder' }),
+        el('span', { text: daysSinceBackup === null ? 'Save your first AES-256 encrypted .mvault backup.' : `Last backup was ${daysSinceBackup} day(s) ago.` })
+      ])
+    ]));
+  }
+  if (alerts.length === 0) {
+    alerts.push(el('div', { class: 'alert-item alert-success' }, [
+      icon('check', 17, 'text-success'),
+      el('div', {}, [
+        el('strong', { class: 'text-success', text: 'All Clear' }),
+        el('span', { text: 'Zero overdue returnables, healthy stock, and recent backup saved.' })
+      ])
+    ]));
+  }
+
+  const recent = [...APP_STATE.movements].sort((a, b) => b.seq - a.seq).slice(0, 7);
+  wrap.appendChild(el('section', { class: 'grid grid-dash' }, [
+    el('div', { class: 'card' }, [
+      el('div', { class: 'card-header' }, [
+        el('div', {}, [
+          el('h2', { class: 'card-title', text: 'Recent Append-Only Ledger' }),
+          el('p', { class: 'card-sub', text: 'Every movement locked in a SHA-256 tamper-evident chain' })
+        ]),
+        el('button', { type: 'button', class: 'btn btn-sm', onClick: () => goto('security') }, ['Verify Chain', icon('arrowRight', 13)])
+      ]),
+      el('div', { class: 'table-wrap' }, [
+        el('table', {}, [
+          el('thead', {}, [el('tr', {}, [
+            el('th', { text: 'Seq / Pass' }),
+            el('th', { text: 'Flow' }),
+            el('th', { text: 'Item' }),
+            el('th', { text: 'Qty' }),
+            el('th', { text: 'Route' }),
+            el('th', { text: 'Pass' })
+          ])]),
+          el('tbody', {}, recent.map((mv) => {
+            const it = itemMap.get(mv.itemId);
+            const fl = locMap.get(mv.fromLocId);
+            const tl = locMap.get(mv.toLocId);
+            const p = partyMap.get(mv.partyId);
+            return el('tr', {}, [
+              el('td', { class: 'mono' }, [`#${mv.seq} `, el('span', { class: 'muted', text: mv.passNo })]),
+              el('td', {}, [el('span', { class: badgeClassForMove(mv.type) }, [icon(moveIconName(mv.type), 11), mv.type])]),
+              el('td', { class: 'fw-bold', text: it ? it.name : mv.itemId }),
+              el('td', { class: 'mono fw-bold', text: `${mv.qty}` }),
+              el('td', { class: 'muted', text: `${fl ? fl.name : 'External'} → ${tl ? tl.name : (p ? p.name : 'External')}` }),
+              el('td', {}, [
+                el('button', { type: 'button', class: 'btn btn-sm', onClick: () => { APP_STATE.lastCreatedPass = mv; goto('movement'); } }, [icon('qr', 13), 'QR'])
+              ])
+            ]);
+          }))
+        ])
+      ])
+    ]),
+    el('div', { class: 'card' }, [
+      el('div', { class: 'card-header' }, [
+        el('h2', { class: 'card-title', text: 'Smart Risk Radar' }),
+        el('span', { class: `badge ${overdueList.length > 0 ? 'badge-danger' : 'badge-muted'}`, text: `${alerts.length}` })
+      ]),
+      el('div', { class: 'alert-list' }, alerts),
+      el('button', { type: 'button', class: 'btn btn-block mt-2', onClick: () => goto('returnables') }, ['Open Returnables Radar', icon('arrowRight', 14)])
     ])
   ]));
 
@@ -726,12 +893,12 @@ function viewDashboard() {
 function viewMovement() {
   const m = getMode();
   const typeDefs = [
-    { id: 'INWARD', title: m.inLabel, desc: 'Receive stock into location' },
-    { id: 'OUTWARD', title: m.outLabel, desc: 'Final dispatch (NRGP)' },
-    { id: 'TRANSFER', title: m.transferLabel, desc: 'Move between sites/vans' },
-    { id: 'RGP_OUT', title: m.rgpLabel, desc: 'Returnable with due date' },
-    { id: 'RETURN_IN', title: m.returnLabel, desc: 'Partial/full return + QC' },
-    { id: 'ADJUSTMENT', title: 'Adjustment', desc: 'Audit correction (reason req.)' }
+    { id: 'INWARD', title: m.inLabel, desc: 'Receive stock in', ico: 'inward', tile: 'tile-success' },
+    { id: 'OUTWARD', title: m.outLabel, desc: 'Final dispatch', ico: 'outward', tile: 'tile-primary' },
+    { id: 'TRANSFER', title: m.transferLabel, desc: 'Move A → B / Van', ico: 'transfer', tile: 'tile-info' },
+    { id: 'RGP_OUT', title: m.rgpLabel, desc: 'Must return by date', ico: 'returnable', tile: 'tile-warning' },
+    { id: 'RETURN_IN', title: m.returnLabel, desc: 'Comeback + QC', ico: 'returnIn', tile: 'tile-violet' },
+    { id: 'ADJUSTMENT', title: 'Adjustment', desc: 'Audit correction', ico: 'adjust', tile: 'tile-danger' }
   ];
 
   const t = APP_STATE.moveType;
@@ -739,6 +906,9 @@ function viewMovement() {
   const needsTo = ['INWARD', 'TRANSFER', 'RETURN_IN', 'ADJUSTMENT'].includes(t);
 
   const availHint = el('div', { class: 'text-xs muted mt-1' });
+  const routeFromLabel = el('div', { class: 'route-node-name', text: needsFrom ? 'Select source...' : 'Supplier / External' });
+  const routeToLabel = el('div', { class: 'route-node-name', text: needsTo ? 'Select destination...' : 'Customer / Party' });
+
   const fItem = el('select', { class: 'select', required: true }, [
     el('option', { value: '', text: '-- Select item --' }),
     ...APP_STATE.items.map((it) => {
@@ -792,16 +962,23 @@ function viewMovement() {
     }
   });
 
-  const updateAvailHint = () => {
+  const syncRoutePreview = () => {
+    const { locMap, partyMap } = getMaps();
+    const fl = locMap.get(fFrom.value);
+    const tl = locMap.get(fTo.value);
+    const pt = partyMap.get(fParty.value);
+    routeFromLabel.textContent = needsFrom ? (fl ? fl.name : 'Select source...') : (pt ? pt.name : 'Supplier / External');
+    routeToLabel.textContent = needsTo ? (tl ? tl.name : 'Select destination...') : (pt ? pt.name : 'Customer / Site');
     if (needsFrom && fItem.value && fFrom.value) {
-      const av = getAvailableAt(APP_STATE.computed.byItemLoc, fItem.value, fFrom.value);
-      availHint.textContent = `Available at source: ${av}`;
+      availHint.textContent = `Available at source: ${getAvailableAt(APP_STATE.computed.byItemLoc, fItem.value, fFrom.value)}`;
     } else {
       availHint.textContent = '';
     }
   };
-  fItem.addEventListener('change', updateAvailHint);
-  fFrom.addEventListener('change', updateAvailHint);
+  fItem.addEventListener('change', syncRoutePreview);
+  fFrom.addEventListener('change', syncRoutePreview);
+  fTo.addEventListener('change', syncRoutePreview);
+  fParty.addEventListener('change', syncRoutePreview);
   fParentRgp.addEventListener('change', () => {
     const found = activeRgp.find((r) => r.move.id === fParentRgp.value);
     if (found) {
@@ -809,6 +986,7 @@ function viewMovement() {
       fTo.value = found.move.fromLocId;
       fParty.value = found.move.partyId || '';
       fQty.value = String(found.pendingQty);
+      syncRoutePreview();
     }
   });
 
@@ -871,30 +1049,37 @@ function viewMovement() {
     el('div', { class: 'field span-2' }, [el('label', { text: 'Local Photo Proof (Zero Cloud Upload)' }), fPhoto]),
     el('div', { class: 'span-2 row between mt-1' }, [
       el('span', { class: 'text-xs muted', text: `Active role: ${ROLE_PERMISSIONS[APP_STATE.settings.activeRole].label}` }),
-      el('button', { type: 'submit', class: 'btn btn-primary', disabled: !canCreate || setupMissing, text: canCreate ? `Record ${t} & Generate QR Pass` : 'Blocked for Current Role' })
+      el('button', { type: 'submit', class: 'btn btn-primary', disabled: !canCreate || setupMissing }, [
+        icon('qr', 15),
+        canCreate ? `Record ${t} & Generate QR Pass` : 'Blocked for Current Role'
+      ])
     ])
   ]);
 
   const rightPanel = el('div', { class: 'card' }, [
     el('div', { class: 'card-header' }, [
       el('div', {}, [
-        el('h2', { class: 'card-title', text: 'Latest QR Gate Pass' }),
-        el('p', { class: 'card-sub', text: 'Real phone-scannable SVG QR — zero API' })
+        el('h2', { class: 'card-title' }, [icon('qr', 17, 'text-primary'), 'Latest QR Gate Pass']),
+        el('p', { class: 'card-sub', text: 'Real phone-scannable SVG QR — zero external API' })
       ])
     ]),
     APP_STATE.lastCreatedPass
       ? buildGatePassCard(APP_STATE.lastCreatedPass)
       : (APP_STATE.movements.length > 0
         ? buildGatePassCard([...APP_STATE.movements].sort((a, b) => b.seq - a.seq)[0])
-        : el('div', { class: 'empty' }, [el('p', { text: 'Record a movement on the left to instantly generate its QR Gate Pass.' })]))
+        : el('div', { class: 'empty' }, [
+          el('div', { class: 'icon-tile tile-primary' }, [icon('qr', 22)]),
+          el('h3', { text: 'No Gate Pass Yet' }),
+          el('p', { text: 'Submit your first movement on the left to generate a printable QR Gate Pass.' })
+        ]))
   ]);
 
-  return el('div', { class: 'grid grid-move' }, [
+  return el('div', { class: 'grid grid-move view-enter' }, [
     el('div', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title', text: 'Quick Movement Studio' }),
-          el('p', { class: 'card-sub', text: 'Har inward, outward, transfer, RGP aur return ek unified ledger mein' })
+          el('h2', { class: 'card-title' }, [icon('truck', 18, 'text-primary'), 'Quick Movement Studio']),
+          el('p', { class: 'card-sub', text: 'Pick a movement type below — stock & SHA-256 ledger update automatically' })
         ])
       ]),
       setupMissing ? el('div', { class: 'banner banner-warn mb-3' }, [
@@ -910,10 +1095,19 @@ function viewMovement() {
           class: `type-card ${t === td.id ? 'active' : ''}`,
           onClick: () => { APP_STATE.moveType = td.id; render(); }
         }, [
-          el('div', { class: 'type-card-title', text: td.title }),
+          el('div', { class: 'type-card-head' }, [
+            el('div', { class: `icon-tile ${td.tile}` }, [icon(td.ico, 16)]),
+            el('div', { class: 'type-card-title', text: td.title })
+          ]),
           el('div', { class: 'type-card-desc', text: td.desc })
         ])
       )),
+      // Live animated route visual
+      el('div', { class: 'route-preview' }, [
+        el('div', { class: 'route-node' }, [el('span', { class: 'route-node-label', text: 'From' }), routeFromLabel]),
+        buildRouteArrowSvg(),
+        el('div', { class: 'route-node route-node-right' }, [el('span', { class: 'route-node-label', text: 'To' }), routeToLabel])
+      ]),
       form
     ]),
     rightPanel
@@ -947,20 +1141,24 @@ function viewItems() {
     onChange: (e) => { APP_STATE.itemCategory = e.target.value; render(); }
   }, categories.map((c) => el('option', { value: c, selected: APP_STATE.itemCategory === c, text: c === 'ALL' ? 'All Categories' : c })));
 
-  return el('div', { class: 'card' }, [
+  return el('div', { class: 'card view-enter' }, [
     el('div', { class: 'card-header' }, [
       el('div', {}, [
-        el('h2', { class: 'card-title', text: 'Items & Digital Custody Passports' }),
-        el('p', { class: 'card-sub', text: 'Live balances reconciled directly from the immutable movement ledger' })
+        el('h2', { class: 'card-title' }, [icon('items', 18, 'text-primary'), 'Items & Digital Custody Passports']),
+        el('p', { class: 'card-sub', text: 'Click Passport on any SKU to view its full movement history & QR tag' })
       ]),
-      el('div', { class: 'row' }, [
+      el('div', { class: 'toolbar-inline' }, [
         searchInput,
         catSel,
-        el('button', { type: 'button', class: 'btn btn-primary', text: '+ Add Item', onClick: () => openItemFormModal() })
+        el('button', { type: 'button', class: 'btn btn-primary', onClick: () => openItemFormModal() }, [icon('plus', 15), 'Add Item'])
       ])
     ]),
     filtered.length === 0
-      ? el('div', { class: 'empty' }, [el('h3', { text: 'No items found' }), el('p', { text: 'Add a product/asset or adjust your search filter.' })])
+      ? el('div', { class: 'empty' }, [
+        el('div', { class: 'icon-tile tile-primary' }, [icon('items', 22)]),
+        el('h3', { text: 'No items found' }),
+        el('p', { text: 'Add a product/asset or adjust your search filter.' })
+      ])
       : el('div', { class: 'table-wrap' }, [
         el('table', {}, [
           el('thead', {}, [el('tr', {}, [
@@ -987,8 +1185,8 @@ function viewItems() {
               el('td', { class: 'mono', text: formatMoney(Math.max(0, tot.available) * (Number(it.unitCost) || 0), APP_STATE.settings.currency) }),
               el('td', {}, [
                 el('div', { class: 'row' }, [
-                  el('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'Passport', onClick: () => openPassportModal(it.id) }),
-                  el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onClick: () => openItemFormModal(it) })
+                  el('button', { type: 'button', class: 'btn btn-sm btn-primary', onClick: () => openPassportModal(it.id) }, [icon('clock', 13), 'Passport']),
+                  el('button', { type: 'button', class: 'btn btn-sm', onClick: () => openItemFormModal(it) }, [icon('edit', 13), 'Edit'])
                 ])
               ])
             ]);
@@ -1002,11 +1200,11 @@ function viewReturnables() {
   const { itemMap, partyMap, locMap } = getMaps();
   const list = APP_STATE.computed.returnables.filter((r) => APP_STATE.rgpFilter === 'ALL' || r.status === APP_STATE.rgpFilter);
 
-  return el('div', { class: 'card' }, [
+  return el('div', { class: 'card view-enter' }, [
     el('div', { class: 'card-header' }, [
       el('div', {}, [
-        el('h2', { class: 'card-title', text: 'Returnables (RGP) & RMA Recovery Radar' }),
-        el('p', { class: 'card-sub', text: 'Track every returnable tool, crate, cylinder, job-work or demo unit until 100% returned & QC-graded' })
+        el('h2', { class: 'card-title' }, [icon('returnable', 18, 'text-warning'), 'Returnables (RGP) & RMA Recovery Radar']),
+        el('p', { class: 'card-sub', text: 'Track every item that went out until it returns safely & passes QC grading' })
       ]),
       el('div', { class: 'row' }, [
         ...['ALL', 'OVERDUE', 'PARTIAL', 'DUE_SOON', 'OPEN', 'CLOSED'].map((st) =>
@@ -1017,11 +1215,15 @@ function viewReturnables() {
             onClick: () => { APP_STATE.rgpFilter = st; render(); }
           })
         ),
-        el('button', { type: 'button', class: 'btn btn-sm', text: '+ New RGP Out', onClick: () => { APP_STATE.moveType = 'RGP_OUT'; goto('movement'); } })
+        el('button', { type: 'button', class: 'btn btn-sm', onClick: () => { APP_STATE.moveType = 'RGP_OUT'; goto('movement'); } }, [icon('plus', 13), 'New RGP Out'])
       ])
     ]),
     list.length === 0
-      ? el('div', { class: 'empty' }, [el('h3', { text: 'No returnable passes in this filter' }), el('p', { text: 'Use Quick Movement → Returnable Pass (RGP) when sending items that must come back.' })])
+      ? el('div', { class: 'empty' }, [
+        el('div', { class: 'icon-tile tile-warning' }, [icon('returnable', 22)]),
+        el('h3', { text: 'No returnable passes in this filter' }),
+        el('p', { text: 'Use Quick Movement → Returnable Pass (RGP) when sending tools, crates, or job-work that must return.' })
+      ])
       : el('div', { class: 'grid grid-2' }, list.map((r) => {
         const it = itemMap.get(r.move.itemId);
         const p = partyMap.get(r.move.partyId);
@@ -1044,8 +1246,8 @@ function viewReturnables() {
           ]),
           (r.gradeA || r.gradeB || r.gradeC) ? el('div', { class: 'text-xs muted mt-1 mono', text: `QC split → A:${r.gradeA} restock • B:${r.gradeB} repair • C:${r.gradeC} scrap` }) : null,
           el('div', { class: 'row mt-2' }, [
-            r.status !== 'CLOSED' ? el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Receive Return + QC', onClick: () => openReturnModal(r) }) : null,
-            el('button', { type: 'button', class: 'btn btn-sm', text: 'Print Pass', onClick: () => printPass(r.move) })
+            r.status !== 'CLOSED' ? el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openReturnModal(r) }, [icon('returnIn', 14), 'Receive Return + QC']) : null,
+            el('button', { type: 'button', class: 'btn btn-sm', onClick: () => printPass(r.move) }, [icon('printer', 13), 'Print Pass'])
           ])
         ]);
       }))
@@ -1054,14 +1256,14 @@ function viewReturnables() {
 
 function viewLocations() {
   const m = getMode();
-  return el('div', { class: 'grid gap-lg' }, [
+  return el('div', { class: 'grid gap-lg view-enter' }, [
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title', text: `${m.locWord} Network` }),
-          el('p', { class: 'card-sub', text: 'Track stock inside warehouses, retail stores, mobile vans, sites & vendor hubs' })
+          el('h2', { class: 'card-title' }, [icon('locations', 18, 'text-primary'), `${m.locWord} Network`]),
+          el('p', { class: 'card-sub', text: 'Track stock across warehouses, retail stores, vans, sites & vendor hubs' })
         ]),
-        el('button', { type: 'button', class: 'btn btn-primary', text: '+ Add Location', onClick: () => openLocationFormModal() })
+        el('button', { type: 'button', class: 'btn btn-primary', onClick: () => openLocationFormModal() }, [icon('plus', 15), 'Add Location'])
       ]),
       APP_STATE.locations.length === 0
         ? el('div', { class: 'empty' }, [el('p', { text: 'Add your first warehouse, store, or van.' })])
@@ -1072,9 +1274,9 @@ function viewLocations() {
           return el('div', { class: 'card card-sub-panel card-col' }, [
             el('div', { class: 'row between' }, [
               el('span', { class: 'mono text-xs muted', text: loc.code }),
-              el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onClick: () => openLocationFormModal(loc) })
+              el('button', { type: 'button', class: 'btn btn-sm', onClick: () => openLocationFormModal(loc) }, [icon('edit', 12), 'Edit'])
             ]),
-            el('div', { class: 'fw-bold', text: loc.name }),
+            el('div', { class: 'fw-bold text-base', text: loc.name }),
             el('div', { class: 'text-xs muted', text: `${loc.type} • ${loc.manager}` }),
             el('div', { class: 'grid grid-2 gap-xs' }, [
               el('div', { class: 'card card-pad-sm' }, [
@@ -1098,10 +1300,10 @@ function viewLocations() {
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title', text: 'Parties Directory' }),
+          el('h2', { class: 'card-title' }, [icon('users', 18, 'text-info'), 'Parties Directory']),
           el('p', { class: 'card-sub', text: 'Suppliers, customers, contractors & job-work vendors' })
         ]),
-        el('button', { type: 'button', class: 'btn btn-primary', text: '+ Add Party', onClick: () => openPartyFormModal() })
+        el('button', { type: 'button', class: 'btn btn-primary', onClick: () => openPartyFormModal() }, [icon('plus', 15), 'Add Party'])
       ]),
       APP_STATE.parties.length === 0
         ? el('div', { class: 'empty' }, [el('p', { text: 'No parties added yet.' })])
@@ -1121,7 +1323,7 @@ function viewLocations() {
               el('td', { class: 'mono', text: p.phone || '—' }),
               el('td', { class: 'mono text-xs', text: p.taxId || '—' }),
               el('td', { class: 'muted', text: p.address || '—' }),
-              el('td', {}, [el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onClick: () => openPartyFormModal(p) })])
+              el('td', {}, [el('button', { type: 'button', class: 'btn btn-sm', onClick: () => openPartyFormModal(p) }, [icon('edit', 12), 'Edit'])])
             ])))
           ])
         ])
@@ -1152,20 +1354,20 @@ function viewQrCenter() {
     it.sku.toLowerCase() === q || q.includes(it.sku.toLowerCase()) || it.name.toLowerCase().includes(q)
   ) : null;
 
-  return el('div', { class: 'grid gap-lg' }, [
+  return el('div', { class: 'grid gap-lg view-enter' }, [
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title', text: 'Offline QR / Barcode Scanner Lookup' }),
-          el('p', { class: 'card-sub', text: 'USB/Bluetooth handheld scanners work directly here (zero cloud vision API needed!)' })
+          el('h2', { class: 'card-title' }, [icon('qr', 18, 'text-primary'), 'Offline QR / Barcode Scanner Lookup']),
+          el('p', { class: 'card-sub', text: 'USB/Bluetooth handheld scanners work directly here — zero cloud API needed!' })
         ]),
-        el('button', { type: 'button', class: 'btn btn-primary', text: 'Print All SKU QR Labels', onClick: printAllSkuLabels })
+        el('button', { type: 'button', class: 'btn btn-primary', onClick: printAllSkuLabels }, [icon('printer', 15), 'Print All SKU Labels'])
       ]),
       lookupInput,
       matchedMove ? el('div', { class: 'mt-2' }, [buildGatePassCard(matchedMove)]) : null,
       (!matchedMove && matchedItem) ? el('div', { class: 'banner banner-ok mt-2' }, [
         el('span', { text: `Matched Item: ${matchedItem.name} (${matchedItem.sku})` }),
-        el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Open Custody Passport', onClick: () => openPassportModal(matchedItem.id) })
+        el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openPassportModal(matchedItem.id) }, ['Open Custody Passport', icon('arrowRight', 13)])
       ]) : null,
       (q && !matchedMove && !matchedItem) ? el('div', { class: 'muted text-xs mt-1', text: 'No matching Pass No. or SKU found.' }) : null
     ]),
@@ -1173,12 +1375,12 @@ function viewQrCenter() {
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('h2', { class: 'card-title', text: 'Printable SKU QR Labels (Preview)' }),
-        el('span', { class: 'badge badge-success', text: '100% Local ISO/IEC 18004 QR' })
+        el('span', { class: 'badge badge-success' }, [icon('check', 12), 'Local ISO/IEC 18004 QR'])
       ]),
       APP_STATE.items.length === 0
         ? el('div', { class: 'empty' }, [el('p', { text: 'Add items to generate QR labels.' })])
         : el('div', { class: 'grid grid-4' }, APP_STATE.items.map((it) =>
-          el('div', { class: 'card card-sub-panel card-center' }, [
+          el('div', { class: 'card card-sub-panel card-center card-interactive', onClick: () => openPassportModal(it.id) }, [
             renderQrSvgElement(`SKU:${it.sku}|${it.id}`, 120, 2),
             el('div', { class: 'fw-bold text-xs', text: it.name }),
             el('div', { class: 'mono text-xs muted', text: it.sku })
@@ -1204,36 +1406,39 @@ function viewSecurity() {
     ['Encrypted Backup Format', 'AES-256-GCM + PBKDF2 (250k)', true]
   ];
 
-  return el('div', { class: 'grid gap-lg' }, [
+  return el('div', { class: 'grid gap-lg view-enter' }, [
     el('div', { class: `banner ${st.valid ? 'banner-ok' : 'banner-bad'}` }, [
-      el('div', {}, [
-        el('strong', { text: st.valid ? 'SHA-256 Ledger Integrity Verified' : 'INTEGRITY ALERT — TAMPER DETECTED!' }),
-        el('div', { class: 'text-xs', text: st.reason })
+      el('div', { class: 'row' }, [
+        el('div', { class: `icon-tile ${st.valid ? 'tile-success' : 'tile-danger'}` }, [icon(st.valid ? 'shield' : 'shieldAlert', 20)]),
+        el('div', {}, [
+          el('strong', { text: st.valid ? 'SHA-256 Ledger Integrity Verified' : 'INTEGRITY ALERT — TAMPER DETECTED!' }),
+          el('div', { class: 'text-xs', text: st.reason })
+        ])
       ]),
       el('div', { class: 'row' }, [
         el('button', {
-          type: 'button', class: 'btn btn-sm', text: 'Re-Verify Chain Now',
+          type: 'button', class: 'btn btn-sm',
           onClick: async () => {
             APP_STATE.chainStatus = await verifyMovementChain(APP_STATE.movements);
             showToast(APP_STATE.chainStatus.valid ? 'Ledger integrity 100% valid.' : APP_STATE.chainStatus.reason, APP_STATE.chainStatus.valid ? 'success' : 'error');
             render();
           }
-        }),
+        }, [icon('check', 14), 'Re-Verify Now']),
         el('button', {
-          type: 'button', class: 'btn btn-sm', text: 'Run Safe Tamper Self-Test',
+          type: 'button', class: 'btn btn-sm',
           onClick: async () => {
             if (APP_STATE.movements.length === 0) {
               showToast('Add at least 1 movement (or demo data) to run self-test.', 'warning');
               return;
             }
             const copy = APP_STATE.movements.map((x) => ({ ...x }));
-            copy[0].qty = Number(copy[0].qty) + 999; // Mutate RAM copy ONLY
+            copy[0].qty = Number(copy[0].qty) + 999;
             const res = await verifyMovementChain(copy);
             APP_STATE.dryRunTamperReport = res;
             showToast(res.valid ? 'Unexpected pass!' : `Self-test PASSED: Caught fake edit at #${res.brokenAtSeq}!`, res.valid ? 'error' : 'success');
             render();
           }
-        })
+        }, [icon('spark', 14), 'Run Tamper Self-Test'])
       ])
     ]),
 
@@ -1243,9 +1448,8 @@ function viewSecurity() {
     ]) : null,
 
     el('section', { class: 'grid grid-2' }, [
-      // Security audit checklist
       el('div', { class: 'card' }, [
-        el('h2', { class: 'card-title', text: 'Security Posture Audit' }),
+        el('h2', { class: 'card-title' }, [icon('shield', 18, 'text-success'), 'Security Posture Audit']),
         el('p', { class: 'card-sub mb-2', text: 'Live verification of your zero-leak defense layers' }),
         el('div', { class: 'alert-list' }, securityChecks.map(([label, val, ok]) =>
           el('div', { class: 'row between audit-row' }, [
@@ -1255,24 +1459,23 @@ function viewSecurity() {
         )),
         el('div', { class: 'row mt-2' }, [
           el('button', {
-            type: 'button', class: 'btn', text: 'Export Ledger CSV (Formula-Safe)',
+            type: 'button', class: 'btn',
             onClick: () => {
               const { itemMap, locMap, partyMap } = getMaps();
               const csv = buildMovementsCsv(APP_STATE.movements, itemMap, locMap, partyMap);
               triggerDownload(`moventra-ledger-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
               showToast('Formula-injection hardened CSV exported.', 'success');
             }
-          })
+          }, [icon('download', 15), 'Export Ledger CSV (Formula-Safe)'])
         ])
       ]),
 
-      // Encrypted Backup & Restore
       el('div', { class: 'card' }, [
-        el('h2', { class: 'card-title', text: 'AES-256-GCM Encrypted Backup (.mvault)' }),
-        el('p', { class: 'card-sub mb-2', text: 'Password browser ke bahar kabhi nahi jaata. File Drive/Pen Drive pe safely rakhein.' }),
+        el('h2', { class: 'card-title' }, [icon('lock', 18, 'text-primary'), 'AES-256-GCM Encrypted Backup (.mvault)']),
+        el('p', { class: 'card-sub mb-2', text: 'Password stays strictly in your browser. Store .mvault on Drive / Pen Drive.' }),
         el('div', { class: 'field' }, [el('label', { text: '1) Export Encrypted Backup' }), fBackupPass]),
         el('button', {
-          type: 'button', class: 'btn btn-primary btn-block mt-1', text: 'Download Encrypted .mvault Backup',
+          type: 'button', class: 'btn btn-primary btn-block mt-1',
           onClick: async () => {
             try {
               const snap = await exportSnapshot();
@@ -1288,12 +1491,12 @@ function viewSecurity() {
               showToast(err.message, 'error');
             }
           }
-        }),
+        }, [icon('download', 15), 'Download Encrypted .mvault Backup']),
         el('hr', { class: 'divider' }),
         el('div', { class: 'field' }, [el('label', { text: '2) Restore & Verify Encrypted Backup' }), fRestoreFile]),
         el('div', { class: 'field mt-1' }, [fRestorePass]),
         el('button', {
-          type: 'button', class: 'btn btn-block mt-1', text: 'Decrypt, Verify Chain & Restore',
+          type: 'button', class: 'btn btn-block mt-1',
           onClick: async () => {
             try {
               const file = fRestoreFile.files && fRestoreFile.files[0];
@@ -1314,19 +1517,18 @@ function viewSecurity() {
               showToast(err.message, 'error');
             }
           }
-        })
+        }, [icon('upload', 15), 'Decrypt, Verify Chain & Restore'])
       ])
     ]),
 
-    // App Lock PIN
     el('section', { class: 'card' }, [
       el('div', { class: 'card-header' }, [
         el('div', {}, [
-          el('h2', { class: 'card-title', text: 'Device App Lock (PBKDF2-SHA256)' }),
+          el('h2', { class: 'card-title' }, [icon('lock', 17, 'text-violet'), 'Device App Lock (PBKDF2-SHA256)']),
           el('p', { class: 'card-sub', text: APP_STATE.settings.lockHash ? 'App Lock is ACTIVE on this device.' : 'Optional PIN/Passphrase so unauthorized staff cannot open your ledger.' })
         ]),
         APP_STATE.settings.lockHash ? el('div', { class: 'row' }, [
-          el('button', { type: 'button', class: 'btn btn-sm', text: 'Lock Now', onClick: () => { APP_STATE.locked = true; render(); } }),
+          el('button', { type: 'button', class: 'btn btn-sm', onClick: () => { APP_STATE.locked = true; render(); } }, [icon('lock', 13), 'Lock Now']),
           el('button', {
             type: 'button', class: 'btn btn-sm btn-danger', text: 'Remove Lock',
             onClick: async () => {
@@ -1342,7 +1544,7 @@ function viewSecurity() {
       el('div', { class: 'row' }, [
         el('div', { class: 'flex-1' }, [fNewPin]),
         el('button', {
-          type: 'button', class: 'btn btn-primary', text: APP_STATE.settings.lockHash ? 'Update Lock PIN' : 'Enable App Lock',
+          type: 'button', class: 'btn btn-primary',
           onClick: async () => {
             const val = fNewPin.value.trim();
             if (val.length < 6) {
@@ -1356,14 +1558,13 @@ function viewSecurity() {
             showToast('App Lock enabled! (Never stored in plain text.)', 'success');
             render();
           }
-        })
+        }, [icon('lock', 14), APP_STATE.settings.lockHash ? 'Update Lock PIN' : 'Enable App Lock'])
       ])
     ]),
 
-    // Audit Logs
     el('section', { class: 'card' }, [
-      el('h2', { class: 'card-title', text: 'Security & Activity Audit Log' }),
-      el('div', { class: 'table-wrap mt-1' }, [
+      el('h2', { class: 'card-title mb-2' }, [icon('clock', 17, 'text-info'), 'Security & Activity Audit Log']),
+      el('div', { class: 'table-wrap' }, [
         el('table', {}, [
           el('thead', {}, [el('tr', {}, [
             el('th', { text: 'Time' }),
@@ -1396,8 +1597,8 @@ function viewSettings() {
     el('option', { value: k, selected: APP_STATE.settings.activeRole === k, text: v.label })
   ));
   const fTheme = el('select', { class: 'select' }, [
-    el('option', { value: 'light', selected: APP_STATE.settings.theme === 'light', text: 'Light (Precision Slate)' }),
-    el('option', { value: 'dark', selected: APP_STATE.settings.theme === 'dark', text: 'Dark (Control Room)' })
+    el('option', { value: 'light', selected: APP_STATE.settings.theme === 'light', text: 'Light (Porcelain Slate)' }),
+    el('option', { value: 'dark', selected: APP_STATE.settings.theme === 'dark', text: 'Dark (Obsidian Control Room)' })
   ]);
 
   const form = el('form', {
@@ -1420,26 +1621,26 @@ function viewSettings() {
   }, [
     el('div', { class: 'field' }, [el('label', { text: 'Business Name' }), fBiz]),
     el('div', { class: 'field' }, [el('label', { text: 'Active Operator Name' }), fActor]),
-    el('div', { class: 'field span-2' }, [el('label', { text: 'Industry Preset ("Kahin Bhi Use Karein")' }), fMode]),
+    el('div', { class: 'field span-2' }, [el('label', { text: 'Industry Preset (Use Anywhere)' }), fMode]),
     el('div', { class: 'field' }, [el('label', { text: 'Currency' }), fCurr]),
     el('div', { class: 'field' }, [el('label', { text: 'Theme' }), fTheme]),
     el('div', { class: 'field span-2' }, [el('label', { text: 'Active Role Permission Mode' }), fRole]),
     el('div', { class: 'span-2 row row-end' }, [
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Save Settings' })
+      el('button', { type: 'submit', class: 'btn btn-primary' }, [icon('check', 15), 'Save Settings'])
     ])
   ]);
 
-  return el('div', { class: 'grid gap-lg' }, [
+  return el('div', { class: 'grid gap-lg view-enter' }, [
     el('section', { class: 'card' }, [
-      el('h2', { class: 'card-title', text: 'Workspace & Industry Adapter' }),
-      el('p', { class: 'card-sub mb-3', text: 'One platform — Warehouse, Factory, Retail, Service Fleet, ya Furniture Workshop ke liye instant switch' }),
+      el('h2', { class: 'card-title' }, [icon('settings', 18, 'text-primary'), 'Workspace & Industry Adapter']),
+      el('p', { class: 'card-sub mb-3', text: 'One platform — instantly adapts labels for Warehouse, Factory, Retail, Fleet, or Workshop' }),
       form
     ]),
     el('section', { class: 'card' }, [
       el('h2', { class: 'card-title', text: 'Data & Onboarding Tools' }),
-      el('p', { class: 'card-sub mb-3', text: 'Test safely with demo data or wipe local database to start fresh (backup pehle download karein!).' }),
+      el('p', { class: 'card-sub mb-3', text: 'Try sample data or reset your local database (download an encrypted .mvault backup first!).' }),
       el('div', { class: 'row' }, [
-        el('button', { type: 'button', class: 'btn', text: 'Load Demo Dataset', onClick: loadDemo }),
+        el('button', { type: 'button', class: 'btn', onClick: loadDemo }, [icon('spark', 15), 'Load Demo Dataset']),
         el('button', {
           type: 'button', class: 'btn btn-danger', text: 'Reset Local Database',
           onClick: () => {
@@ -1513,7 +1714,7 @@ function renderLockScreen(root) {
     el('p', { class: 'muted text-xs m-0', text: `Enter passcode to unlock ${APP_STATE.settings.businessName}` }),
     fPin,
     errEl,
-    el('button', { type: 'submit', class: 'btn btn-primary btn-block', text: 'Unlock Secure Vault' })
+    el('button', { type: 'submit', class: 'btn btn-primary btn-block' }, [icon('lock', 15), 'Unlock Secure Vault'])
   ]);
   root.appendChild(el('div', { class: 'lock-screen' }, [card]));
 }
@@ -1531,6 +1732,11 @@ function render() {
   const m = getMode();
   const overdueCount = APP_STATE.computed ? APP_STATE.computed.returnables.filter((r) => r.status === 'OVERDUE').length : 0;
 
+  const backdrop = el('div', {
+    class: `sidebar-backdrop ${APP_STATE.sidebarOpen ? 'open' : ''}`,
+    onClick: () => { APP_STATE.sidebarOpen = false; render(); }
+  });
+
   const sidebar = el('aside', { class: `sidebar ${APP_STATE.sidebarOpen ? 'open' : ''}` }, [
     el('div', { class: 'brand' }, [
       el('div', { class: 'brand-logo', text: 'M' }),
@@ -1539,23 +1745,29 @@ function render() {
         el('div', { class: 'brand-tag', text: m.label })
       ])
     ]),
-    el('nav', { class: 'nav-list' }, NAV_DEFS.map((nd) => {
-      const active = APP_STATE.tab === nd.id;
-      const badge = nd.id === 'returnables' && overdueCount > 0
-        ? el('span', { class: 'nav-badge alert', text: `${overdueCount}` })
-        : null;
-      return el('button', {
-        type: 'button',
-        class: `nav-item ${active ? 'active' : ''}`,
-        onClick: () => goto(nd.id)
-      }, [el('span', { text: nd.label }), badge]);
-    })),
+    ...NAV_GROUPS.flatMap((grp) => [
+      el('div', { class: 'nav-section-label', text: grp.title }),
+      el('nav', { class: 'nav-list' }, grp.items.map((nd) => {
+        const active = APP_STATE.tab === nd.id;
+        const badge = nd.id === 'returnables' && overdueCount > 0
+          ? el('span', { class: 'nav-badge alert', text: `${overdueCount}` })
+          : null;
+        return el('button', {
+          type: 'button',
+          class: `nav-item ${active ? 'active' : ''}`,
+          onClick: () => goto(nd.id)
+        }, [
+          el('span', { class: 'nav-item-left' }, [icon(nd.ico, 16), nd.label]),
+          badge
+        ]);
+      }))
+    ]),
     el('div', { class: 'sidebar-footer' }, [
       el('div', { class: 'sidebar-status-row' }, [
         el('span', { class: `dot ${APP_STATE.chainStatus.valid ? 'dot-ok' : 'dot-bad'}` }),
-        el('span', { text: APP_STATE.chainStatus.valid ? 'Chain Verified' : 'Integrity Alert!' })
+        el('span', { text: APP_STATE.chainStatus.valid ? 'SHA-256 Chain OK' : 'Integrity Alert!' })
       ]),
-      el('div', { text: '₹0 Offline Mode • 0 External APIs' }),
+      el('div', { text: '₹0 Offline • 0 External APIs' }),
       el('div', { text: `Role: ${APP_STATE.settings.activeRole.toUpperCase()}` })
     ])
   ]);
@@ -1575,18 +1787,22 @@ function render() {
   const topbar = el('header', { class: 'topbar' }, [
     el('div', { class: 'topbar-left' }, [
       el('button', {
-        type: 'button', class: 'mobile-menu-btn', text: '☰',
+        type: 'button', class: 'mobile-menu-btn', 'aria-label': 'Open menu',
         onClick: () => { APP_STATE.sidebarOpen = !APP_STATE.sidebarOpen; render(); }
-      }),
+      }, [icon('menu', 18)]),
       el('div', {}, [
         el('h1', { class: 'page-title', text: titleText }),
         el('p', { class: 'page-sub', text: subText })
       ])
     ]),
     el('div', { class: 'topbar-actions' }, [
+      el('button', { type: 'button', class: 'cmd-trigger', onClick: openCommandPalette }, [
+        icon('search', 14),
+        el('span', { class: 'cmd-trigger-label', text: 'Quick Jump...' }),
+        el('span', { class: 'kbd', text: 'Ctrl+K' })
+      ]),
       el('button', {
-        type: 'button', class: 'btn btn-sm',
-        text: APP_STATE.settings.theme === 'dark' ? '☀ Light' : '☾ Dark',
+        type: 'button', class: 'btn btn-sm', 'aria-label': 'Toggle theme',
         onClick: async () => {
           const next = APP_STATE.settings.theme === 'dark' ? 'light' : 'dark';
           await setSetting('theme', next);
@@ -1594,17 +1810,11 @@ function render() {
           applyTheme();
           render();
         }
-      }),
-      el('button', {
-        type: 'button', class: 'btn btn-sm',
-        text: APP_STATE.chainStatus.valid ? '✓ Integrity OK' : '⚠ Chain Alert',
-        onClick: () => goto('security')
-      }),
+      }, [icon(APP_STATE.settings.theme === 'dark' ? 'sun' : 'moon', 15)]),
       el('button', {
         type: 'button', class: 'btn btn-primary btn-sm',
-        text: '+ New Movement',
         onClick: () => goto('movement')
-      })
+      }, [icon('plus', 15), 'New Movement'])
     ])
   ]);
 
@@ -1620,16 +1830,35 @@ function render() {
     default: viewEl = viewDashboard();
   }
 
+  const bottomNav = el('nav', { class: 'mobile-bottom-nav', 'aria-label': 'Quick navigation' }, MOBILE_TABS.map((mt) =>
+    el('button', {
+      type: 'button',
+      class: `mbn-btn ${APP_STATE.tab === mt.id ? 'active' : ''}`,
+      onClick: () => goto(mt.id)
+    }, [icon(mt.ico, 19), el('span', { text: mt.label })])
+  ));
+
   root.appendChild(el('div', { class: 'layout' }, [
+    backdrop,
     sidebar,
     el('div', { class: 'main-col' }, [
       topbar,
       el('main', { class: 'content' }, [viewEl])
-    ])
+    ]),
+    bottomNav
   ]));
 }
 
 async function boot() {
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (!APP_STATE.locked) openCommandPalette();
+    } else if (e.key === 'Escape') {
+      closeModal();
+    }
+  });
+
   try {
     await refreshData();
     if (APP_STATE.settings.lockHash) {

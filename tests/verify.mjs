@@ -121,7 +121,7 @@ async function runTests() {
   console.log('5) Static Security & Zero-API Audit...');
   const files = [
     'index.html', 'styles.css', 'sw.js',
-    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/ledger.js', 'js/qr.js', 'js/seed.js', 'js/ui.js'
+    'js/app.js', 'js/crypto.js', 'js/db.js', 'js/icons.js', 'js/ledger.js', 'js/qr.js', 'js/seed.js', 'js/ui.js'
   ];
   for (const f of files) {
     const src = fs.readFileSync(path.join(ROOT, f), 'utf8');

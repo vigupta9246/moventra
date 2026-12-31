@@ -1,5 +1,5 @@
 /**
- * Moventra Safe DOM Helpers (Zero innerHTML injection!)
+ * Moventra Safe DOM Helpers & Visual Charts (Zero innerHTML injection!)
  * Every dynamic text node uses textContent or setAttribute safely.
  */
 
@@ -89,7 +89,7 @@ export function showToast(message, kind = 'info') {
 }
 
 /**
- * Pure SVG 7-day Inward vs Outward Velocity Chart.
+ * Pure SVG 7-day Inward vs Outward Velocity Chart with crisp hover tooltips.
  */
 export function buildVelocityChart(movements) {
   const days = [];
@@ -110,36 +110,35 @@ export function buildVelocityChart(movements) {
   }
 
   const maxV = Math.max(10, ...days.flatMap((d) => [d.inQty, d.outQty]));
-  const w = 440;
-  const h = 170;
-  const baseLine = 138;
-  const maxBar = 110;
+  const w = 460;
+  const h = 178;
+  const baseLine = 144;
+  const maxBar = 114;
   const svg = svgEl('svg', { viewBox: `0 0 ${w} ${h}`, class: 'chart-svg' });
 
-  // Horizontal guide lines
   for (let g = 0; g <= 3; g++) {
     const y = baseLine - Math.round((g / 3) * maxBar);
     svg.appendChild(svgEl('line', {
-      x1: 28, y1: y, x2: w - 8, y2: y, class: 'chart-grid-line'
+      x1: 32, y1: y, x2: w - 8, y2: y, class: 'chart-grid-line'
     }));
     const valLabel = Math.round((g / 3) * maxV);
     svg.appendChild(svgEl('text', {
-      x: 24, y: y + 4, 'text-anchor': 'end', class: 'chart-axis-text'
+      x: 26, y: y + 4, 'text-anchor': 'end', class: 'chart-axis-text'
     }, String(valLabel)));
   }
 
   days.forEach((d, idx) => {
-    const x0 = 38 + idx * 57;
+    const x0 = 42 + idx * 59;
     const ih = Math.round((d.inQty / maxV) * maxBar);
     const oh = Math.round((d.outQty / maxV) * maxBar);
     svg.appendChild(svgEl('rect', {
-      x: x0, y: baseLine - ih, width: 18, height: Math.max(2, ih), rx: 4, class: 'bar-in'
-    }, [svgEl('title', {}, `${d.label}: Inward/Return ${d.inQty}`)]));
+      x: x0, y: baseLine - Math.max(4, ih), width: 19, height: Math.max(4, ih), rx: 5, class: 'bar-in'
+    }, [svgEl('title', {}, `${d.label}: In / Return = ${d.inQty}`)]));
     svg.appendChild(svgEl('rect', {
-      x: x0 + 21, y: baseLine - oh, width: 18, height: Math.max(2, oh), rx: 4, class: 'bar-out'
-    }, [svgEl('title', {}, `${d.label}: Outward/RGP ${d.outQty}`)]));
+      x: x0 + 22, y: baseLine - Math.max(4, oh), width: 19, height: Math.max(4, oh), rx: 5, class: 'bar-out'
+    }, [svgEl('title', {}, `${d.label}: Out / RGP = ${d.outQty}`)]));
     svg.appendChild(svgEl('text', {
-      x: x0 + 19, y: 158, 'text-anchor': 'middle', class: 'chart-label-text'
+      x: x0 + 20.5, y: 166, 'text-anchor': 'middle', class: 'chart-label-text'
     }, d.label));
   });
 
@@ -147,8 +146,62 @@ export function buildVelocityChart(movements) {
 }
 
 /**
- * Compresses an uploaded image File into a small local JPEG data URL (zero cloud!).
+ * Pure SVG Stock Distribution Donut Chart (zero inline styles, CSP-safe SVG attributes).
  */
+export function buildDistributionDonut(available, outRgp, quarantine, scrapped) {
+  const vals = [
+    { label: 'Available', val: Math.max(0, available), segCls: 'donut-seg-in', dotCls: 'legend-dot legend-dot-in' },
+    { label: 'Out on RGP', val: Math.max(0, outRgp), segCls: 'donut-seg-rgp', dotCls: 'legend-dot legend-dot-out' },
+    { label: 'Quarantine', val: Math.max(0, quarantine), segCls: 'donut-seg-q', dotCls: 'legend-dot legend-dot-info' },
+    { label: 'Scrapped', val: Math.max(0, scrapped), segCls: 'donut-seg-s', dotCls: 'legend-dot legend-dot-bad' }
+  ];
+  const total = vals.reduce((s, x) => s + x.val, 0);
+  const r = 58;
+  const circ = 2 * Math.PI * r;
+  const svg = svgEl('svg', { viewBox: '0 0 160 160', class: 'donut-svg', role: 'img', 'aria-label': 'Stock distribution chart' });
+  svg.appendChild(svgEl('circle', { cx: 80, cy: 80, r, class: 'donut-track' }));
+
+  let offset = 0;
+  if (total > 0) {
+    for (const seg of vals) {
+      if (seg.val <= 0) continue;
+      const frac = seg.val / total;
+      const len = frac * circ;
+      svg.appendChild(svgEl('circle', {
+        cx: 80, cy: 80, r,
+        class: `donut-seg ${seg.segCls}`,
+        'stroke-dasharray': `${len.toFixed(2)} ${circ.toFixed(2)}`,
+        'stroke-dashoffset': `${(-offset).toFixed(2)}`,
+        transform: 'rotate(-90 80 80)'
+      }, [svgEl('title', {}, `${seg.label}: ${seg.val} (${Math.round(frac * 100)}%)`)]));
+      offset += len;
+    }
+  }
+
+  svg.appendChild(svgEl('text', { x: 80, y: 78, 'text-anchor': 'middle', class: 'donut-center-num' }, String(total)));
+  svg.appendChild(svgEl('text', { x: 80, y: 95, 'text-anchor': 'middle', class: 'donut-center-lbl' }, 'TOTAL UNITS'));
+
+  const legend = el('div', { class: 'donut-legend' }, vals.map((v) => {
+    const pct = total > 0 ? Math.round((v.val / total) * 100) : 0;
+    return el('div', { class: 'donut-legend-row' }, [
+      el('span', { class: 'legend-item' }, [el('span', { class: v.dotCls }), v.label]),
+      el('span', { class: 'mono fw-bold' }, `${v.val} (${pct}%)`)
+    ]);
+  }));
+
+  return el('div', { class: 'donut-wrap' }, [svg, legend]);
+}
+
+/**
+ * Animated dashed route preview SVG (pure SVG attributes, strict CSP safe).
+ */
+export function buildRouteArrowSvg() {
+  return svgEl('svg', { viewBox: '0 0 64 24', class: 'route-arrow-svg', 'aria-hidden': 'true' }, [
+    svgEl('line', { x1: 4, y1: 12, x2: 52, y2: 12, class: 'route-dash' }),
+    svgEl('path', { d: 'M46 6l8 6-8 6', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+  ]);
+}
+
 export function compressImageToDataUrl(file, maxDim = 720, quality = 0.7) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
